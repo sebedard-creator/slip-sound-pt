@@ -5,7 +5,11 @@ import { resolve } from 'path'
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()]
+    plugins: [externalizeDepsPlugin()],
+    build: { rollupOptions: { input: {
+      index: resolve('src/main/index.ts'),
+      catalogQuery: resolve('src/main/catalogQuery.ts')
+    } } }
   },
   preload: {
     plugins: [externalizeDepsPlugin()]

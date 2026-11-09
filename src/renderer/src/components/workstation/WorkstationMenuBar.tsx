@@ -40,6 +40,7 @@ export interface WorkstationMenuBarProps {
   query: string;
   onInputQuery: (query: string) => void;
   matchingCount: number;
+  countPending: boolean;
   resultsCount: number;
   selectedCategory: string;
   selectedSubcategory: string;
@@ -552,7 +553,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
               value={props.query}
               onInput={props.onInputQuery}
               placeholder="Search sounds… (Ctrl+F)"
-              count={{ current: props.resultsCount, total: props.matchingCount }}
+              count={{ current: props.resultsCount, total: props.countPending ? undefined : props.matchingCount }}
               onClear={() => props.onInputQuery('')}
             />
           </div>

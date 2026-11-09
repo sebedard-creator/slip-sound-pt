@@ -9,7 +9,7 @@ import { reindexFolder } from './indexer'
 let folder: string
 let db: DatabaseSync
 
-beforeAll(() => {
+beforeAll(async () => {
   folder = mkdtempSync(join(tmpdir(), 'slip-sound-folders-'))
   for (const rel of [
     'Foley/Cloth/cloth rustle.wav',
@@ -24,7 +24,7 @@ beforeAll(() => {
     writeFileSync(file, Buffer.alloc(44))
   }
   db = openDatabase(folder)
-  reindexFolder(db, folder)
+  await reindexFolder(db, folder)
 })
 
 afterAll(() => {

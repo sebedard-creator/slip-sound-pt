@@ -19,21 +19,21 @@ afterEach(() => {
 })
 
 describe('reindexFolder automatic categorization setting', () => {
-  it('automatically categorizes by default to preserve existing behavior', () => {
+  it('automatically categorizes by default to preserve existing behavior', async () => {
     const folder = libraryWithKick()
     const db = openDatabase(folder)
 
-    reindexFolder(db, folder)
+    await reindexFolder(db, folder)
 
     expect(searchSounds(db, { query: '' })[0].category).not.toBe('Uncategorized')
     db.close()
   })
 
-  it('leaves sounds uncategorized when automatic categorization is disabled', () => {
+  it('leaves sounds uncategorized when automatic categorization is disabled', async () => {
     const folder = libraryWithKick()
     const db = openDatabase(folder)
 
-    reindexFolder(db, folder, undefined, false)
+    await reindexFolder(db, folder, undefined, false)
 
     const sound = searchSounds(db, { query: '' })[0]
     expect(sound.category).toBe('Uncategorized')

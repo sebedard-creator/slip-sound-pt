@@ -25,6 +25,7 @@ import {
 
 export interface SoundTableProps {
   results: SoundRow[];
+  sourceOnline: boolean;
   selected: number;
   multiSelected: Map<string, SoundRow>;
   multiSelectTotalSize: number;
@@ -32,6 +33,8 @@ export interface SoundTableProps {
   sortDir: SortDir;
   loadingMore: boolean;
   matchingCount: number;
+  hasMore: boolean;
+  countPending: boolean;
   infiniteScroll: boolean;
   listContainerRef?: (el: HTMLDivElement) => void;
   onListScroll?: (e: Event) => void;
@@ -270,7 +273,7 @@ export function SoundTable(props: SoundTableProps) {
                 'text-[#8b949e]': i() !== props.selected,
               }}
               data-idx={i()}
-              draggable={true}
+              draggable={props.sourceOnline && !row.missing}
               onClick={(e) => props.onRowClick(i(), e)}
               onDblClick={(e) => props.onRowDblClick(i(), e)}
               onDragStart={(e) => props.onRowDragStart(i(), e)}
@@ -295,6 +298,7 @@ export function SoundTable(props: SoundTableProps) {
               <div class="flex items-center gap-2 truncate">
                 <FileAudioIcon size={14} class="shrink-0 text-[#007acc]" />
                 <span class="truncate font-medium text-[#f0f3f6]">{row.filename}</span>
+                <Show when={row.missing}><span title="File not seen in the last complete scan">Missing</span></Show>
               </div>
 
               <div
@@ -373,13 +377,13 @@ export function SoundTable(props: SoundTableProps) {
                 <span>Loading more sounds…</span>
               </div>
             </Show>
-            <Show when={!props.loadingMore && props.results.length < props.matchingCount && !props.infiniteScroll}>
+            <Show when={!props.loadingMore && props.hasMore && !props.infiniteScroll}>
               <Button id="sound-table-btn-load-more" variant="default" size="sm" onClick={props.onLoadMore}>
-                <span>Load Next 100 Sounds ({props.results.length} of {props.matchingCount} loaded)</span>
+                <span>Load Next 100 Sounds ({props.results.length} of {props.countPending ? '…' : props.matchingCount} loaded)</span>
               </Button>
             </Show>
-            <Show when={!props.loadingMore && props.results.length >= props.matchingCount && props.matchingCount > 50}>
-              <span id="sound-table-all-loaded" class="font-mono text-md text-[#8b949e]">All {props.matchingCount} sounds loaded</span>
+            <Show when={!props.loadingMore && !props.hasMore && props.results.length > 50}>
+              <span id="sound-table-all-loaded" class="font-mono text-md text-[#8b949e]">All {props.results.length} sounds loaded</span>
             </Show>
           </div>
         </Show>

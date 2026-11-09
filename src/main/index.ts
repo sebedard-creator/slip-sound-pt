@@ -1,5 +1,5 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, protocol, WebContents, nativeImage } from 'electron'
-import { join, basename, extname } from 'path'
+import { join, basename, extname, relative, sep, isAbsolute } from 'path'
 import { mkdtemp, stat, writeFile } from 'fs/promises'
 import { createReadStream, existsSync } from 'fs'
 import { Readable } from 'stream'
@@ -8,12 +8,10 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import type { DatabaseSync } from 'node:sqlite'
 import icon from '../../resources/icon.png?asset'
 import {
-  openDatabase,
   searchSounds,
   countSounds,
   countMatchingSounds,
   getCategoryFacets,
-  getFolderTree,
   getSoundStates,
   restoreSoundStates,
   type SoundState,
@@ -28,7 +26,11 @@ import {
 } from './db'
 import { reindexFolder } from './indexer'
 import { getWaveformPeaks, trimPeaksCache } from './peaks'
-import { getRecentFolders, addRecentFolder, removeRecentFolder } from './recent'
+import {
+  activateCatalog, catalogOnline, catalogView, hideCatalog, listCatalogs, reconnectCatalog, type OpenCatalog
+} from './catalogs'
+import { closeCatalogReaders, readCatalog } from './catalogReaders'
+import type { CatalogView, ScanResult } from '../shared/catalog'
 import {
   getLastExportFolder,
   setLastExportFolder,
@@ -69,6 +71,9 @@ import {
 import { startMcpServer, McpServerHandle, McpDeps } from './mcp/server'
 import { writeMcpConnectionInfo, clearMcpConnectionInfo } from './mcp/connectionInfo'
 
+// One writer owns each local catalog and its scan lifecycle.
+if (!app.requestSingleInstanceLock()) app.quit()
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'sound-file',
@@ -80,6 +85,7 @@ protocol.registerSchemesAsPrivileged([
 
 const AUDIO_MIME: Record<string, string> = {
   '.wav': 'audio/wav',
+  '.bwf': 'audio/wav',
   '.mp3': 'audio/mpeg',
   '.ogg': 'audio/ogg',
   '.flac': 'audio/flac',
@@ -143,33 +149,70 @@ let currentFolder: string | null = null
 let mainWindow: BrowserWindow | null = null
 let mcpHandle: McpServerHandle | null = null
 
-function runReindex(sender: WebContents): { fileCount: number; durationMs: number } {
-  if (!currentDb || !currentFolder) throw new Error('No folder open')
-  sender.send('sounds:reindex-start')
+let currentCatalog: OpenCatalog | null = null
+let catalogBusy = false
+const catalogStorage = (): string => join(app.getPath('userData'), 'catalogs')
+
+async function withCatalogOperation<T>(work: () => Promise<T>): Promise<T> {
+  if (catalogBusy) throw new Error('Wait for the current catalog operation to finish')
+  catalogBusy = true
   try {
-    return reindexFolder(
-      currentDb,
-      currentFolder,
-      (done, total) => sender.send('sounds:reindex-progress', { done, total }),
-      getAutoCategorizationEnabled()
-    )
+    return await work()
   } finally {
-    sender.send('sounds:reindex-end')
+    catalogBusy = false
   }
 }
 
-function openFolder(folder: string, sender: WebContents): { folder: string; count: number } {
-  currentDb?.close()
-  const db = openDatabase(folder)
-  currentDb = db
-  currentFolder = folder
-  addRecentFolder(folder)
-  const count = countSounds(db)
-  if (count === 0) {
-    runReindex(sender)
-    return { folder, count: countSounds(db) }
+async function scanCatalog(sender: WebContents, catalog: OpenCatalog): Promise<ScanResult> {
+  const send = (channel: string, data?: unknown): void => {
+    if (!sender.isDestroyed()) sender.send(channel, data)
   }
-  return { folder, count }
+  send('sounds:reindex-start')
+  try {
+    return await reindexFolder(catalog.db, catalog.source.folder,
+      (done, total) => send('sounds:reindex-progress', { done, total }),
+      getAutoCategorizationEnabled(), catalog.source.identity)
+  } finally {
+    send('sounds:reindex-end')
+  }
+}
+
+async function openFolder(folder: string, sender: WebContents): Promise<CatalogView> {
+  return withCatalogOperation(async () => {
+    const catalog = await activateCatalog(catalogStorage(), folder)
+    currentDb?.close()
+    currentCatalog = catalog
+    currentDb = catalog.db
+    currentFolder = catalog.source.folder
+    const view = await catalogView(catalog)
+    if (view.online && view.count === 0) {
+      const scan = await scanCatalog(sender, catalog)
+      return { ...await catalogView(catalog), scan }
+    }
+    return view
+  })
+}
+
+async function currentCatalogView(): Promise<CatalogView | null> {
+  const catalog = currentCatalog
+  if (!catalog) return null
+  const count = countSounds(catalog.db)
+  const online = await catalogOnline(catalog.source)
+  return catalog === currentCatalog ? { folder: catalog.source.folder, count, online } : null
+}
+
+async function catalogMediaAvailable(path: string): Promise<boolean> {
+  const catalog = currentCatalog
+  if (!catalog) return true
+  const source = catalog.source
+  const rel = relative(source.folder, path)
+  if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return true
+  const row = getSoundByPath(catalog.db, path)
+  return !row?.missing && await catalogOnline(source)
+}
+
+async function requireCatalogMedia(path: string): Promise<void> {
+  if (!(await catalogMediaAvailable(path))) throw new Error('This catalog media is unavailable')
 }
 
 const mcpDeps: McpDeps = {
@@ -178,7 +221,7 @@ const mcpDeps: McpDeps = {
     if (!mainWindow) throw new Error('No window available')
     return openFolder(folderPath, mainWindow.webContents)
   },
-  getRecentLibraries: () => getRecentFolders(),
+  getRecentLibraries: () => listCatalogs(catalogStorage()),
   search: (params) => (currentDb ? searchSounds(currentDb, params) : []),
   countMatching: (params) => (currentDb ? countMatchingSounds(currentDb, params) : 0),
   getSound: (path) => (currentDb ? getSoundByPath(currentDb, path) : null),
@@ -194,13 +237,14 @@ const mcpDeps: McpDeps = {
   },
   revealInFolder: (path) => shell.showItemInFolder(path),
   exportSound: async (params) => {
+    await requireCatalogMedia(params.sourcePath)
     await exportRegion(params)
     return params.destPath
   },
-  reindex: async () => {
-    if (!currentDb || !currentFolder) throw new Error('No folder open')
-    return reindexFolder(currentDb, currentFolder, undefined, getAutoCategorizationEnabled())
-  }
+  reindex: () => withCatalogOperation(async () => {
+    if (!currentCatalog || !mainWindow) throw new Error('No catalog open')
+    return scanCatalog(mainWindow.webContents, currentCatalog)
+  })
 }
 
 async function enableMcp(): Promise<void> {
@@ -273,11 +317,12 @@ app.whenReady().then(() => {
     optimizer.watchWindowShortcuts(window)
   })
 
-  protocol.handle('sound-file', (request) => {
+  protocol.handle('sound-file', async (request) => {
     let filePath = decodeURIComponent(new URL(request.url).pathname)
     if (process.platform === 'win32' && filePath.startsWith('/') && filePath[2] === ':') {
       filePath = filePath.slice(1)
     }
+    if (!(await catalogMediaAvailable(filePath))) return new Response(null, { status: 404 })
     return serveAudioFile(filePath, request.headers.get('range'))
   })
 
@@ -293,43 +338,55 @@ app.whenReady().then(() => {
   })
 
   ipcMain.handle('folder:open-last', async (event) => {
-    const [mostRecent] = getRecentFolders()
-    if (!mostRecent) return null
-    try {
-      return openFolder(mostRecent.folder, event.sender)
-    } catch {
-      // Folder was moved/deleted/unmounted since last time — don't error the
-      // whole launch over it, just fall back to the normal welcome screen.
-      removeRecentFolder(mostRecent.folder)
-      return null
-    }
+    const [mostRecent] = listCatalogs(catalogStorage())
+    return mostRecent ? openFolder(mostRecent.folder, event.sender) : null
   })
 
-  ipcMain.handle('folder:recent', () => {
-    return getRecentFolders()
-  })
-
+  ipcMain.handle('folder:recent', () => listCatalogs(catalogStorage()))
   ipcMain.handle('folder:remove-recent', (_e, folder: string) => {
-    removeRecentFolder(folder)
-    return getRecentFolders()
+    hideCatalog(catalogStorage(), folder)
+    return listCatalogs(catalogStorage())
+  })
+  ipcMain.handle('folder:current', currentCatalogView)
+  ipcMain.handle('folder:online', async (_event, folder: string) => {
+    const catalog = currentCatalog
+    if (!catalog || catalog.source.folder !== folder) return false
+    return catalogOnline(catalog.source)
+  })
+  ipcMain.handle('folder:reconnect', async (event) => {
+    if (!mainWindow || !currentCatalog) return null
+    const window = mainWindow
+    return withCatalogOperation(async () => {
+      const catalog = currentCatalog!
+      const result = await dialog.showOpenDialog(window, {
+        title: 'Locate the media folder for this catalog', properties: ['openDirectory']
+      })
+      if (result.canceled || !result.filePaths.length) return null
+      const [destination] = result.filePaths
+      const confirmation = await dialog.showMessageBox(window, {
+        type: 'warning', buttons: ['Cancel', 'Reconnect'], defaultId: 0, cancelId: 0,
+        message: 'Reconnect this catalog to the selected folder?',
+        detail: `Existing catalog entries will be matched by relative path. Choose the same media collection.\n\n${catalog.source.folder}\n→ ${destination}`
+      })
+      if (confirmation.response !== 1) return null
+      await reconnectCatalog(catalogStorage(), catalog, destination)
+      currentFolder = catalog.source.folder
+      const scan = await scanCatalog(event.sender, catalog)
+      return { ...await catalogView(catalog), scan }
+    })
   })
 
-  ipcMain.handle('folder:current', () => {
-    return currentFolder ? { folder: currentFolder, count: currentDb ? countSounds(currentDb) : 0 } : null
-  })
-
-  ipcMain.handle('sounds:reindex', async (event) => {
-    return runReindex(event.sender)
-  })
+  ipcMain.handle('sounds:reindex', async (event) => withCatalogOperation(async () => {
+    if (!currentCatalog) throw new Error('No catalog open')
+    return scanCatalog(event.sender, currentCatalog)
+  }))
 
   ipcMain.handle('sounds:search', (_e, params: SearchParams) => {
-    if (!currentDb) return []
-    return searchSounds(currentDb, params)
+    return currentCatalog ? readCatalog(currentCatalog.filename, { kind: 'page', params }) : []
   })
 
   ipcMain.handle('sounds:count', (_e, params: SearchParams) => {
-    if (!currentDb) return 0
-    return countMatchingSounds(currentDb, params)
+    return currentCatalog ? readCatalog(currentCatalog.filename, { kind: 'count', params }) : 0
   })
 
   ipcMain.handle('sounds:states', (_e, paths: string[]) => {
@@ -343,17 +400,16 @@ app.whenReady().then(() => {
   })
 
   ipcMain.handle('waveform:peaks', async (_e, path: string) => {
+    await requireCatalogMedia(path)
     return getWaveformPeaks(path)
   })
 
   ipcMain.handle('sounds:folder-tree', () => {
-    if (!currentDb || !currentFolder) return null
-    return getFolderTree(currentDb, currentFolder)
+    return currentCatalog ? readCatalog(currentCatalog.filename, { kind: 'folders', root: currentCatalog.source.folder }) : null
   })
 
   ipcMain.handle('sounds:category-facets', () => {
-    if (!currentDb) return []
-    return getCategoryFacets(currentDb)
+    return currentCatalog ? readCatalog(currentCatalog.filename, { kind: 'facets' }) : []
   })
 
   ipcMain.handle('sounds:set-favorites', (_e, paths: string[], favorite: boolean) => {
@@ -455,6 +511,7 @@ app.whenReady().then(() => {
 
       const destPath = join(destFolder, `${stem}.${format}`)
       try {
+        await requireCatalogMedia(file.sourcePath)
         await exportRegion({
           sourcePath: file.sourcePath,
           destPath,
@@ -480,10 +537,14 @@ app.whenReady().then(() => {
   // ---- Processing / drag-out renders (specs/processing.md) ----
   ipcMain.handle('process:capabilities', () => getCapabilities())
 
-  ipcMain.handle('process:render', (_e, req: RenderRequest) => renderProcessed(req))
+  ipcMain.handle('process:render', async (_e, req: RenderRequest) => {
+    await requireCatalogMedia(req.sourcePath)
+    return renderProcessed(req)
+  })
 
   // Loudness readout for the Process panel: measured after the pre-gain chain.
   ipcMain.handle('process:measure', async (_e, req: RenderRequest) => {
+    await requireCatalogMedia(req.sourcePath)
     const measurement = await measureLoudness({
       sourcePath: req.sourcePath,
       start: req.start,
@@ -625,13 +686,13 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', () => {
-  currentDb?.close()
   if (process.platform !== 'darwin') {
     app.quit()
   }
 })
 
 app.on('before-quit', () => {
+  closeCatalogReaders()
   clearMcpConnectionInfo()
   void mcpHandle?.stop()
 })

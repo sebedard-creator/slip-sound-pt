@@ -38,15 +38,15 @@ export function WelcomeScreen(props: WelcomeScreenProps) {
           onClick={props.onPickFolder}
           icon={<FolderOpenIcon size={16} />}
         >
-          <span>Choose Sound Folder</span>
+          <span>Add or Open Catalog</span>
         </Button>
 
-        {/* Recent Databases List */}
+        {/* Local Catalogs List */}
         <Show when={props.recent.length > 0}>
           <div id="welcome-recent-databases" class="w-full bg-[#1e2022] border border-[#1c1d1f] rounded-[3px] p-2.5 flex flex-col gap-1.5 text-left">
             <div id="welcome-recent-header" class="flex items-center gap-2 text-md font-semibold uppercase tracking-wider text-[#8b949e] px-1 pb-1 border-b border-[#1c1d1f]">
               <DatabaseIcon size={12} class="text-[#007acc]" />
-              <span>Recent Databases</span>
+              <span>Local Catalogs</span>
             </div>
             <div id="welcome-recent-list" class="flex flex-col gap-1 max-h-48 overflow-y-auto dcc-scroll pr-1">
               <For each={props.recent}>
@@ -63,7 +63,7 @@ export function WelcomeScreen(props: WelcomeScreenProps) {
                     <IconButton
                       id={`welcome-recent-remove-btn-${i()}`}
                       size="xs"
-                      tooltip="Remove from recents"
+                      tooltip="Hide catalog from this list"
                       onClick={(e) => props.onRemoveRecent(entry.folder, e)}
                     >
                       <Trash2Icon size={12} />

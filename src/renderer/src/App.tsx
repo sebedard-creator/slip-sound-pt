@@ -1,5 +1,5 @@
-import { createSignal, createEffect, Show, onCleanup, onMount } from 'solid-js'
-import type { SoundRow, RecentEntry, CategoryFacet, SearchParams, SortColumn, SortDir, SoundState } from '../../preload/index'
+import { createSignal, createEffect, For, Show, onCleanup, onMount } from 'solid-js'
+import type { SoundRow, CatalogView, RecentEntry, CategoryFacet, SearchParams, SortColumn, SortDir, SoundState } from '../../preload/index'
 import WaveformPreview, { WaveformApi } from './components/WaveformPreview'
 import HelpModal from './components/HelpModal'
 import SettingsModal from './components/SettingsModal'
@@ -50,11 +50,17 @@ function formatSize(bytes?: number | null): string {
 }
 
 function MainWorkstation() {
-  const [folder, setFolder] = createSignal<{ folder: string; count: number } | null>(null)
+  const [folder, setFolder] = createSignal<CatalogView | null>(null)
   const [recent, setRecent] = createSignal<RecentEntry[]>([])
   const [query, setQuery] = createSignal('')
   const [maxDuration, setMaxDuration] = createSignal<string>('')
   const [channels, setChannels] = createSignal<string>('')
+  const [catId, setCatId] = createSignal('')
+  const [project, setProject] = createSignal('')
+  const [scene, setScene] = createSignal('')
+  const [sampleRate, setSampleRate] = createSignal('')
+  const [availableOnly, setAvailableOnly] = createSignal(false)
+  const [openingCatalog, setOpeningCatalog] = createSignal(false)
   const [facets, setFacets] = createSignal<CategoryFacet[]>([])
   const [selectedCategory, setSelectedCategory] = createSignal<string>('')
   const [selectedSubcategory, setSelectedSubcategory] = createSignal<string>('')
@@ -81,6 +87,8 @@ function MainWorkstation() {
     localStorage.getItem('slipsound:infinitescroll') !== 'false'
   )
   const [matchingCount, setMatchingCount] = createSignal(0)
+  const [countPending, setCountPending] = createSignal(false)
+  const [hasMore, setHasMore] = createSignal(false)
   const [loadingMore, setLoadingMore] = createSignal(false)
   const [exportModalOpen, setExportModalOpen] = createSignal(false)
   const [exportFiles, setExportFiles] = createSignal<ExportFile[]>([])
@@ -162,17 +170,25 @@ function MainWorkstation() {
   let listContainer: HTMLDivElement | undefined
   let searchInput: HTMLInputElement | undefined
 
-  onMount(async () => {
-    let current = await window.api.getCurrentFolder()
-    if (!current) {
-      current = await window.api.openLastFolder()
-    }
-    if (current) {
-      setFolder(current)
-      await refreshFacets()
-      runSearch()
-    }
-    setRecent(await window.api.getRecentFolders())
+  onMount(() => {
+    void changeCatalog(async () => await window.api.getCurrentFolder() ?? await window.api.openLastFolder())
+    let checking = false
+    const availability = setInterval(async () => {
+      const current = folder()
+      if (!current || checking) return
+      checking = true
+      try {
+        const online = await window.api.isFolderOnline(current.folder)
+        if (folder()?.folder === current.folder && online !== folder()?.online) {
+          setFolder(value => value && { ...value, online })
+        }
+      } catch {
+        // The next check can recover after IPC or filesystem errors.
+      } finally {
+        checking = false
+      }
+    }, 5000)
+    onCleanup(() => clearInterval(availability))
 
     onCleanup(
       window.api.onReindexStart(() => {
@@ -189,10 +205,10 @@ function MainWorkstation() {
       window.api.onReindexEnd(() => {
         setReindexing(false)
         setProgress(null)
-        refreshCurrentCount()
-        refreshFacets()
-        void refreshFolders()
-        runSearch()
+        if (!openingCatalog()) {
+          void refreshCurrentCount().then(() => Promise.all([refreshFacets(), refreshFolders(), runSearch()]))
+            .catch(error => reportCatalogError(error))
+        }
       })
     )
 
@@ -211,11 +227,15 @@ function MainWorkstation() {
   }
 
   async function refreshFacets(): Promise<void> {
-    setFacets(await window.api.getCategoryFacets())
+    const root = folder()?.folder
+    const next = await window.api.getCategoryFacets()
+    if (folder()?.folder === root) setFacets(next)
   }
 
   async function refreshFolders(): Promise<void> {
+    const root = folder()?.folder
     const tree = await window.api.getFolderTree()
+    if (folder()?.folder !== root) return
     setFolderTree(tree)
     // Drop a selected folder that no longer exists after a reindex.
     const sel = selectedFolder()
@@ -234,7 +254,7 @@ function MainWorkstation() {
     clearHistory()
     setSelectedFolder('')
     setFolderTree(null)
-    if (lib) void refreshFolders()
+    if (lib) void refreshFolders().catch(reportCatalogError)
   })
 
   // Switching the sidebar view clears the other view's filter, so nothing filters
@@ -255,23 +275,56 @@ function MainWorkstation() {
     }
   }
 
-  async function pickFolder(): Promise<void> {
-    const res = await window.api.pickAndOpenFolder()
-    if (res) {
-      setFolder(res)
-      await refreshRecent()
-      await refreshFacets()
-      runSearch()
+  function reportCatalogError(error: unknown): void {
+    showToast({ type: 'error', title: 'Catalog operation failed', message: String(error) })
+  }
+
+  function reportScan(scan: CatalogView['scan']): void {
+    if (scan && !scan.complete) {
+      showToast({
+        type: 'info', title: 'Scan incomplete',
+        message: `${scan.errors} unavailable or unreadable paths. Existing entries were retained.`
+      })
     }
   }
 
-  async function openRecent(f: string): Promise<void> {
-    const res = await window.api.openFolder(f)
-    setFolder(res)
-    await refreshRecent()
-    await refreshFacets()
-    runSearch()
+  async function changeCatalog(open: () => Promise<CatalogView | null>): Promise<void> {
+    if (openingCatalog() || reindexing()) return
+    setOpeningCatalog(true)
+    try {
+      const result = await open()
+      if (result) {
+        if (result.folder !== folder()?.folder) {
+          searchSeq++
+          setResults([])
+          setFacets([])
+          setMatchingCount(0)
+          setCountPending(false)
+          setHasMore(false)
+          setMultiSelected(new Map())
+          setSelectedCategory('')
+          setSelectedSubcategory('')
+          setSlicerRow(null)
+          setLoopRow(null)
+          setEffectsItems([])
+          setExportModalOpen(false)
+          setCategoryModalRows([])
+        }
+        setFolder(result)
+        reportScan(result.scan)
+        void refreshFacets().catch(reportCatalogError)
+        void runSearch()
+      }
+      await refreshRecent()
+    } catch (error) {
+      reportCatalogError(error)
+    } finally {
+      setOpeningCatalog(false)
+    }
   }
+
+  const pickFolder = (): Promise<void> => changeCatalog(window.api.pickAndOpenFolder)
+  const openRecent = (path: string): Promise<void> => changeCatalog(() => window.api.openFolder(path))
 
   async function removeRecent(f: string, e: MouseEvent): Promise<void> {
     e.stopPropagation()
@@ -279,12 +332,21 @@ function MainWorkstation() {
   }
 
   async function doReindex(): Promise<void> {
-    if (!folder()) return
-    await window.api.reindex()
+    if (!folder() || openingCatalog() || reindexing()) return
+    try {
+      reportScan(await window.api.reindex())
+    } catch (error) {
+      reportCatalogError(error)
+    }
   }
 
   const currentSearchParams = (): SearchParams => ({
     query: query(),
+    catId: catId().trim() || undefined,
+    project: project().trim() || undefined,
+    scene: scene().trim() || undefined,
+    sampleRate: Number(sampleRate()) || undefined,
+    availableOnly: availableOnly(),
     maxDuration: maxDuration() ? parseFloat(maxDuration()) : undefined,
     channels: channels() ? parseInt(channels(), 10) : undefined,
     category: selectedCategory() || undefined,
@@ -300,39 +362,55 @@ function MainWorkstation() {
 
   async function runSearch(): Promise<void> {
     selectAllSeq++
-    if (!folder()) {
+    const seq = ++searchSeq
+    const catalog = folder()
+    const params = currentSearchParams()
+    setHasMore(false)
+    setCountPending(false)
+    if (!catalog || (params.availableOnly && !catalog.online)) {
       setResults([])
       setMatchingCount(0)
+      setMultiSelected(new Map())
       return
     }
-    const seq = ++searchSeq
-    const params = currentSearchParams()
-
-    const [matching, firstPage] = await Promise.all([
-      window.api.count(params),
-      window.api.search({ ...params, limit: 100, offset: 0 })
-    ])
-    if (seq !== searchSeq) return
-
-    setMatchingCount(matching)
-    setResults(firstPage)
-    setSelected(0)
-    setMultiSelected(new Map())
+    try {
+      const firstPage = await window.api.search({ ...params, limit: 101, offset: 0 })
+      if (seq !== searchSeq) return
+      const more = firstPage.length > 100
+      setHasMore(more)
+      setResults(firstPage.slice(0, 100))
+      setMatchingCount(Math.min(firstPage.length, 100))
+      setSelected(0)
+      setMultiSelected(new Map())
+      if (!more) return
+      setCountPending(true)
+      const matching = await window.api.count(params)
+      if (seq === searchSeq) setMatchingCount(matching)
+    } catch (error) {
+      if (seq === searchSeq) reportCatalogError(error)
+    } finally {
+      if (seq === searchSeq) setCountPending(false)
+    }
   }
 
   async function loadMore(): Promise<void> {
     if (loadingMore() || !folder()) return
+    const seq = searchSeq
     const currentResults = results()
-    if (currentResults.length >= matchingCount()) return
-
+    if (!hasMore()) return
     setLoadingMore(true)
     try {
       const nextRows = await window.api.search({
         ...currentSearchParams(),
-        limit: 100,
+        limit: 101,
         offset: currentResults.length
       })
-      setResults((prev) => [...prev, ...nextRows])
+      if (seq === searchSeq) {
+        setHasMore(nextRows.length > 100)
+        setResults(prev => [...prev, ...nextRows.slice(0, 100)])
+      }
+    } catch (error) {
+      if (seq === searchSeq) reportCatalogError(error)
     } finally {
       setLoadingMore(false)
     }
@@ -343,7 +421,7 @@ function MainWorkstation() {
     const el = e.currentTarget as HTMLElement
     const threshold = 200
     if (el.scrollHeight - el.scrollTop - el.clientHeight < threshold) {
-      if (!loadingMore() && results().length < matchingCount()) {
+      if (!loadingMore() && hasMore()) {
         loadMore()
       }
     }
@@ -383,7 +461,7 @@ function MainWorkstation() {
 
     setMultiSelected(new Map())
     setSelected(index)
-    if (autoPlay()) {
+    if (autoPlay() && mediaAvailable(row)) {
       waveApi?.play()
     }
   }
@@ -391,15 +469,15 @@ function MainWorkstation() {
   function onRowDblClick(index: number, e: MouseEvent): void {
     e.stopPropagation()
     setSelected(index)
-    waveApi?.play()
+    if (mediaAvailable(results()[index])) waveApi?.play()
   }
 
   function onRowDragStart(index: number, e: DragEvent): void {
     const row = results()[index]
-    if (!row) return
     e.preventDefault()
+    if (!row || !mediaAvailable(row)) return
     const selectedPaths = multiSelected().has(row.path)
-      ? Array.from(multiSelected().keys())
+      ? Array.from(multiSelected().values()).filter(mediaAvailable).map(item => item.path)
       : [row.path]
     window.api.startDrag(selectedPaths)
   }
@@ -547,6 +625,11 @@ function MainWorkstation() {
     setQuery('')
     setMaxDuration('')
     setChannels('')
+    setCatId('')
+    setProject('')
+    setScene('')
+    setSampleRate('')
+    setAvailableOnly(false)
     setSelectedCategory('')
     setSelectedSubcategory('')
     setSelectedFolder('')
@@ -557,7 +640,7 @@ function MainWorkstation() {
     Boolean(
       query() ||
         maxDuration() ||
-        channels() ||
+        channels() || catId() || project() || scene() || sampleRate() || availableOnly() ||
         selectedCategory() ||
         selectedSubcategory() ||
         selectedFolder() ||
@@ -565,7 +648,7 @@ function MainWorkstation() {
     )
 
   async function selectAllFiltered(): Promise<void> {
-    if (!folder()) return
+    if (!folder() || (availableOnly() && !folder()?.online)) return
     const seq = ++selectAllSeq
     const params = currentSearchParams()
     try {
@@ -585,6 +668,7 @@ function MainWorkstation() {
   }
 
   function openExportForRow(row: SoundRow, region: { start: number; end: number } | null): void {
+    if (!mediaAvailable(row)) return
     setExportProcessing(undefined)
     setExportFiles([
       {
@@ -601,6 +685,7 @@ function MainWorkstation() {
     if (multiSelected().size > 0 && !region) {
       const files: ExportFile[] = []
       for (const row of multiSelected().values()) {
+        if (!mediaAvailable(row)) continue
         files.push({
           sourcePath: row.path,
           filename: row.filename
@@ -620,7 +705,7 @@ function MainWorkstation() {
 
   function openSlicer(region?: { start: number; end: number } | null): void {
     const row = selectedRow()
-    if (!row) return
+    if (!row || !mediaAvailable(row)) return
     waveApi?.pause()
     setSlicerSeed(region ?? null)
     setSlicerRow(row)
@@ -628,7 +713,7 @@ function MainWorkstation() {
 
   function openLoopTool(region?: { start: number; end: number } | null): void {
     const row = selectedRow()
-    if (!row) return
+    if (!row || !mediaAvailable(row)) return
     waveApi?.pause()
     setLoopSeed(region ?? null)
     setLoopRow(row)
@@ -636,7 +721,8 @@ function MainWorkstation() {
 
   // Effects work on the multi-selection, or the selected sound (and its region).
   function openEffects(region?: { start: number; end: number } | null): void {
-    const rows = multiSelected().size > 0 ? Array.from(multiSelected().values()) : selectedRow() ? [selectedRow()!] : []
+    const rows = (multiSelected().size > 0 ? Array.from(multiSelected().values()) : [selectedRow()])
+      .filter((row): row is SoundRow => !!row && mediaAvailable(row))
     if (rows.length === 0) return
     waveApi?.pause()
     openEffectsFor(rows.map((row) => ({ row, region: rows.length === 1 ? (region ?? null) : null })))
@@ -701,6 +787,11 @@ function MainWorkstation() {
     query()
     maxDuration()
     channels()
+    catId()
+    project()
+    scene()
+    sampleRate()
+    availableOnly()
     selectedCategory()
     selectedSubcategory()
     selectedFolder()
@@ -841,6 +932,8 @@ function MainWorkstation() {
     return Math.round((p.done / p.total) * 100)
   }
 
+  const mediaAvailable = (row?: SoundRow | null): boolean => !!row && !row.missing && folder()?.online === true
+
   const selectedRow = (): SoundRow | null => {
     return results()[selected()] ?? null
   }
@@ -872,6 +965,7 @@ function MainWorkstation() {
         query={query()}
         onInputQuery={setQuery}
         matchingCount={matchingCount()}
+        countPending={countPending()}
         resultsCount={results().length}
         selectedCategory={selectedCategory()}
         selectedSubcategory={selectedSubcategory()}
@@ -898,7 +992,7 @@ function MainWorkstation() {
         onUndo={() => void undoEdit()}
         onRedo={() => void redoEdit()}
         onOpenDragFolder={() => void window.api.openDragFolder()}
-        canSlice={selectedRow() !== null}
+        canSlice={mediaAvailable(selectedRow())}
         onOpenSettings={() => setShowSettings(true)}
         onSelectAll={selectAllFiltered}
         onClearSelection={() => setMultiSelected(new Map())}
@@ -939,6 +1033,31 @@ function MainWorkstation() {
           />
         }
       >
+        <div id="catalog-controls" class="flex flex-wrap items-center gap-2 p-2 border-b border-[#1c1d1f]">
+          <label>
+            Catalog{' '}
+            <select aria-label="Catalog" class="bg-[#1e2022] max-w-60" value={folder()?.folder}
+              disabled={openingCatalog() || reindexing()} onChange={e => void openRecent(e.currentTarget.value)}>
+              <For each={recent()}>
+                {entry => <option value={entry.folder}>{entry.folder}</option>}
+              </For>
+            </select>
+          </label>
+          <span role="status">{folder()?.online ? 'Source online' : 'Source offline · catalog searchable'}</span>
+          <button type="button" class="underline" disabled={openingCatalog() || reindexing()}
+            onClick={() => void changeCatalog(window.api.reconnectFolder)}>Reconnect source…</button>
+          <Show when={reindexing()}><span>Scanning · {progress()?.done ?? 0} files checked</span></Show>
+          <label>UCS CatID <input class="bg-[#1e2022] w-24" value={catId()}
+            onInput={e => setCatId(e.currentTarget.value)} /></label>
+          <label>iXML project <input class="bg-[#1e2022] w-28" value={project()}
+            onInput={e => setProject(e.currentTarget.value)} /></label>
+          <label>iXML scene <input class="bg-[#1e2022] w-20" value={scene()}
+            onInput={e => setScene(e.currentTarget.value)} /></label>
+          <label>Sample rate <input type="number" min="1" class="bg-[#1e2022] w-24" value={sampleRate()}
+            onInput={e => setSampleRate(e.currentTarget.value)} /></label>
+          <label><input type="checkbox" checked={availableOnly()}
+            onChange={e => setAvailableOnly(e.currentTarget.checked)} /> Available only</label>
+        </div>
         {/* Main Split Layout: Categories Sidebar on Left, Library Column (Table + Waveform) on Right */}
         <div id="app-workspace" class="flex flex-1 min-h-0 w-full overflow-hidden relative">
           <CategorySidebar
@@ -975,12 +1094,15 @@ function MainWorkstation() {
 
             <SoundTable
               results={results()}
+              sourceOnline={folder()?.online === true}
               selected={selected()}
               multiSelected={multiSelected()}
               multiSelectTotalSize={multiSelectTotalSize()}
               sortBy={sortBy()}
               sortDir={sortDir()}
               loadingMore={loadingMore()}
+              hasMore={hasMore()}
+              countPending={countPending()}
               matchingCount={matchingCount()}
               infiniteScroll={infiniteScroll()}
               listContainerRef={(el) => (listContainer = el)}
@@ -1006,8 +1128,24 @@ function MainWorkstation() {
         </div>
 
         {/* Waveform Bottom Dock Panel - Full Width across bottom */}
+        <Show when={selectedRow()}>{row => (
+          <div id="catalog-metadata" class="max-h-28 overflow-auto px-3 py-1 border-t border-[#1c1d1f]">
+            <Show when={!mediaAvailable(row())}><span>Media unavailable · </span></Show>
+            <Show when={row().metadata?.ucs}>{ucs => (
+              <span title="Universal Category System">{ucs().catId} · {ucs().category} / {ucs().subcategory} · </span>
+            )}</Show>
+            <Show when={row().metadata?.bwf}>{bwf => (
+              <span>BWF {bwf().description} · {bwf().originator} · {bwf().originationDate} {bwf().originationTime}
+                {' · '}time reference {bwf().timeReference} · </span>
+            )}</Show>
+            <Show when={row().metadata?.ixml}>{ixml => (
+              <span>iXML {ixml().project} · scene {ixml().scene} · take {ixml().take} ·
+                {' '}{ixml().note} {ixml().tracks.join(', ')}</span>
+            )}</Show>
+          </div>
+        )}</Show>
         <WaveformPreview
-          row={selectedRow()}
+          row={mediaAvailable(selectedRow()) ? selectedRow() : null}
           selectedCount={multiSelected().size > 0 ? multiSelected().size : (selectedRow() ? 1 : 0)}
           onApi={(api) => (waveApi = api)}
           onExportRequest={(region) => {
@@ -1099,7 +1237,7 @@ function MainWorkstation() {
 
       {/* Indexing Modal Spinner */}
       <ScanningOverlay
-        isOpen={reindexing()}
+        isOpen={reindexing() && !folder()}
         progress={progress()}
         progressPct={progressPct()}
       />

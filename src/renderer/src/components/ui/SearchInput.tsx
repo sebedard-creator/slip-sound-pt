@@ -6,7 +6,7 @@ export interface SearchInputProps {
   value: string;
   onInput: (val: string) => void;
   placeholder?: string;
-  count?: { current: number; total: number };
+  count?: { current: number; total?: number };
   onClear?: () => void;
   class?: string;
   ref?: HTMLInputElement | ((el: HTMLInputElement) => void);
@@ -28,7 +28,7 @@ export function SearchInput(props: SearchInputProps) {
           <div class="flex items-center gap-1.5">
             {props.count && (
               <span class="text-md font-mono text-[#8b949e] bg-[#26282b] px-2 py-0.5 rounded-[2px] border border-[#1c1d1f]">
-                {props.count.current}/{props.count.total}
+                {props.count.current}/{props.count.total ?? '…'}
               </span>
             )}
             {props.value && (

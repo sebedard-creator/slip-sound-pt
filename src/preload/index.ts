@@ -8,9 +8,11 @@ import type {
   ProcessingSettings
 } from '../shared/processing'
 
+import type { CatalogEntry, CatalogView, MediaMetadata, ScanResult } from '../shared/catalog'
 import type { FolderNode } from '../shared/folders'
 
 export type { GainDecision, LoudnessMeasurement, ProcessingEffects, ProcessingPreset, ProcessingSettings }
+export type { CatalogView }
 export type { FolderNode }
 
 export interface SoundRow {
@@ -27,6 +29,8 @@ export interface SoundRow {
   matched_terms: string[]
   favorite: boolean
   category_manual: boolean
+  metadata?: MediaMetadata
+  missing?: boolean
 }
 
 export type SortColumn = 'favorite' | 'filename' | 'category' | 'duration' | 'channels' | 'sample_rate' | 'filesize'
@@ -42,6 +46,11 @@ export interface SearchParams {
   folder?: string
   minConfidence?: number
   favoriteOnly?: boolean
+  catId?: string
+  project?: string
+  scene?: string
+  sampleRate?: number
+  availableOnly?: boolean
   sortBy?: SortColumn
   sortDir?: SortDir
   limit?: number
@@ -65,10 +74,7 @@ export interface CategoryFacet {
   count: number
 }
 
-export interface RecentEntry {
-  folder: string
-  openedAt: number
-}
+export type RecentEntry = CatalogEntry
 
 export type ExportFormat = 'wav' | 'ogg'
 export type BitDepth = 16 | 24 | 32
@@ -149,18 +155,20 @@ export interface McpStatus {
 }
 
 const api = {
-  pickAndOpenFolder: (): Promise<{ folder: string; count: number } | null> =>
+  pickAndOpenFolder: (): Promise<CatalogView | null> =>
     ipcRenderer.invoke('folder:pick-and-open'),
-  openFolder: (folder: string): Promise<{ folder: string; count: number }> =>
+  openFolder: (folder: string): Promise<CatalogView> =>
     ipcRenderer.invoke('folder:open', folder),
   getRecentFolders: (): Promise<RecentEntry[]> => ipcRenderer.invoke('folder:recent'),
   removeRecentFolder: (folder: string): Promise<RecentEntry[]> =>
     ipcRenderer.invoke('folder:remove-recent', folder),
-  getCurrentFolder: (): Promise<{ folder: string; count: number } | null> =>
+  reconnectFolder: (): Promise<CatalogView | null> => ipcRenderer.invoke('folder:reconnect'),
+  isFolderOnline: (folder: string): Promise<boolean> => ipcRenderer.invoke('folder:online', folder),
+  getCurrentFolder: (): Promise<CatalogView | null> =>
     ipcRenderer.invoke('folder:current'),
-  openLastFolder: (): Promise<{ folder: string; count: number } | null> =>
+  openLastFolder: (): Promise<CatalogView | null> =>
     ipcRenderer.invoke('folder:open-last'),
-  reindex: (): Promise<{ fileCount: number; durationMs: number }> =>
+  reindex: (): Promise<ScanResult> =>
     ipcRenderer.invoke('sounds:reindex'),
   onReindexProgress: (cb: (done: number, total: number) => void): (() => void) => {
     const handler = (_e: unknown, data: { done: number; total: number }): void => cb(data.done, data.total)

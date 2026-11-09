@@ -2,6 +2,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { dirname, join, relative } from 'path'
 import { type FolderNode, buildFolderTree, folderRange } from '../shared/folders'
 
+import type { MediaMetadata } from '../shared/catalog'
+import { searchableMetadata } from './mediaMetadata'
+
 export const DB_FILENAME = 'slip-sound.db'
 
 export interface SoundRow {
@@ -18,6 +21,8 @@ export interface SoundRow {
   matched_terms: string[]
   favorite: boolean
   category_manual: boolean
+  metadata?: MediaMetadata
+  missing?: boolean
 }
 
 const BASE_SCHEMA = `
@@ -56,7 +61,7 @@ const FAVORITE_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_favorite ON sounds(favorite);
 `
 
-const FTS_COLUMNS = ['filename', 'category', 'subcategory', 'folder']
+const FTS_COLUMNS = ['filename', 'category', 'subcategory', 'folder', 'metadata_text']
 
 // Words split on anything that isn't a letter or digit, so "door" finds
 // "0002_Door_Thick.wav" and "door-slam.wav"; accents are ignored.
@@ -75,26 +80,32 @@ function createFtsAndTriggers(db: DatabaseSync): void {
         category,
         subcategory,
         folder,
+        metadata_text,
         content='sounds',
         content_rowid='id',
         tokenize = "${FTS_TOKENIZER}"
     );
 
     CREATE TRIGGER IF NOT EXISTS sounds_ai AFTER INSERT ON sounds BEGIN
-      INSERT INTO sounds_fts(rowid, filename, category, subcategory, folder)
-      VALUES (new.id, new.filename, new.category, new.subcategory, new.folder);
+      INSERT INTO sounds_fts(rowid, filename, category, subcategory, folder, metadata_text)
+      VALUES (new.id, new.filename, new.category, new.subcategory, new.folder, new.metadata_text);
     END;
 
     CREATE TRIGGER IF NOT EXISTS sounds_ad AFTER DELETE ON sounds BEGIN
-      INSERT INTO sounds_fts(sounds_fts, rowid, filename, category, subcategory, folder)
-      VALUES ('delete', old.id, old.filename, old.category, old.subcategory, old.folder);
+      INSERT INTO sounds_fts(sounds_fts, rowid, filename, category, subcategory, folder, metadata_text)
+      VALUES ('delete', old.id, old.filename, old.category, old.subcategory, old.folder, old.metadata_text);
     END;
 
-    CREATE TRIGGER IF NOT EXISTS sounds_au AFTER UPDATE ON sounds BEGIN
-      INSERT INTO sounds_fts(sounds_fts, rowid, filename, category, subcategory, folder)
-      VALUES ('delete', old.id, old.filename, old.category, old.subcategory, old.folder);
-      INSERT INTO sounds_fts(rowid, filename, category, subcategory, folder)
-      VALUES (new.id, new.filename, new.category, new.subcategory, new.folder);
+    CREATE TRIGGER IF NOT EXISTS sounds_au
+    AFTER UPDATE OF filename, category, subcategory, folder, metadata_text ON sounds
+    WHEN old.filename IS NOT new.filename OR old.category IS NOT new.category
+      OR old.subcategory IS NOT new.subcategory OR old.folder IS NOT new.folder
+      OR old.metadata_text IS NOT new.metadata_text
+    BEGIN
+      INSERT INTO sounds_fts(sounds_fts, rowid, filename, category, subcategory, folder, metadata_text)
+      VALUES ('delete', old.id, old.filename, old.category, old.subcategory, old.folder, old.metadata_text);
+      INSERT INTO sounds_fts(rowid, filename, category, subcategory, folder, metadata_text)
+      VALUES (new.id, new.filename, new.category, new.subcategory, new.folder, new.metadata_text);
     END;
   `)
 }
@@ -128,6 +139,20 @@ function migrateIfNeeded(db: DatabaseSync, root: string): void {
     db.exec('ALTER TABLE sounds ADD COLUMN folder TEXT;')
   }
 
+  for (const [name, type] of Object.entries({
+    metadata_json: 'TEXT', metadata_text: 'TEXT', cat_id: 'TEXT COLLATE NOCASE', project: 'TEXT COLLATE NOCASE',
+    scene: 'TEXT COLLATE NOCASE', mtime: 'REAL', file_key: 'TEXT', scan_token: 'TEXT',
+    missing: 'INTEGER NOT NULL DEFAULT 0', catalog_version: 'INTEGER NOT NULL DEFAULT 0'
+  })) {
+    if (!columnNames.has(name)) db.exec(`ALTER TABLE sounds ADD COLUMN ${name} ${type}`)
+  }
+
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_filename ON sounds(filename COLLATE NOCASE, id);
+    CREATE INDEX IF NOT EXISTS idx_cat_id ON sounds(cat_id);
+    CREATE INDEX IF NOT EXISTS idx_folder ON sounds(folder);
+    CREATE INDEX IF NOT EXISTS idx_project ON sounds(project);
+    CREATE INDEX IF NOT EXISTS idx_scene ON sounds(scene);
+    CREATE INDEX IF NOT EXISTS idx_sample_rate ON sounds(sample_rate);`)
   db.exec(CATEGORY_INDEXES)
   db.exec(FAVORITE_INDEX)
 
@@ -147,9 +172,6 @@ function migrateIfNeeded(db: DatabaseSync, root: string): void {
     db.exec('DROP TRIGGER IF EXISTS sounds_ad;')
     db.exec('DROP TRIGGER IF EXISTS sounds_au;')
     backfillFolders(db, root)
-    db.exec('DROP TRIGGER IF EXISTS sounds_ai;')
-    db.exec('DROP TRIGGER IF EXISTS sounds_ad;')
-    db.exec('DROP TRIGGER IF EXISTS sounds_au;')
     db.exec('DROP TABLE IF EXISTS sounds_fts;')
     createFtsAndTriggers(db)
     db.exec("INSERT INTO sounds_fts(sounds_fts) VALUES ('rebuild');")
@@ -163,50 +185,26 @@ function backfillFolders(db: DatabaseSync, root: string): void {
   }[]
   if (rows.length === 0) return
   const update = db.prepare('UPDATE sounds SET folder = ? WHERE id = ?')
-  db.exec('BEGIN')
-  try {
-    for (const r of rows) update.run(relativeFolder(root, r.path), r.id)
-    db.exec('COMMIT')
-  } catch (err) {
-    db.exec('ROLLBACK')
-    throw err
-  }
+  for (const r of rows) update.run(relativeFolder(root, r.path), r.id)
 }
 
 export function dbPathForFolder(folder: string): string {
   return join(folder, DB_FILENAME)
 }
 
-export function openDatabase(folder: string): DatabaseSync {
-  const db = new DatabaseSync(dbPathForFolder(folder))
-  db.exec('PRAGMA journal_mode = WAL;')
-  db.exec(BASE_SCHEMA)
-  // Columns first: the FTS triggers reference sounds.folder.
-  migrateIfNeeded(db, folder)
-  createFtsAndTriggers(db)
-  return db
-}
-
-// Removes rows for files that no longer exist on disk — call after a reindex
-// with the full set of paths seen on that pass. Deliberately NOT a blind
-// "delete everything then reinsert": insertSounds() upserts existing rows in
-// place (preserving favorite), so this only clears out genuinely missing files.
-export function pruneMissingSounds(db: DatabaseSync, currentPaths: string[]): void {
-  db.exec('CREATE TEMP TABLE IF NOT EXISTS _current_paths (path TEXT PRIMARY KEY);')
-  db.exec('DELETE FROM _current_paths;')
-  const insertPath = db.prepare('INSERT OR IGNORE INTO _current_paths (path) VALUES (?);')
-  db.exec('BEGIN');
+export function openDatabase(folder: string, filename = dbPathForFolder(folder)): DatabaseSync {
+  const db = new DatabaseSync(filename)
   try {
-    for (const path of currentPaths) {
-      insertPath.run(path)
-    }
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000; BEGIN;')
+    db.exec(BASE_SCHEMA)
+    migrateIfNeeded(db, folder)
+    createFtsAndTriggers(db)
     db.exec('COMMIT')
-  } catch (err) {
-    db.exec('ROLLBACK')
-    throw err
+    return db
+  } catch (error) {
+    db.close()
+    throw error
   }
-  db.exec('DELETE FROM sounds WHERE path NOT IN (SELECT path FROM _current_paths);')
-  db.exec('DROP TABLE _current_paths;')
 }
 
 export interface InsertableSound {
@@ -221,6 +219,11 @@ export interface InsertableSound {
   confidence: number
   matched_terms: string[]
   folder: string
+  metadata?: MediaMetadata
+  mtime?: number
+  fileKey?: string
+  scanToken?: string
+  catalogVersion?: number
 }
 
 export function insertSounds(db: DatabaseSync, rows: InsertableSound[]): void {
@@ -232,8 +235,9 @@ export function insertSounds(db: DatabaseSync, rows: InsertableSound[]): void {
   // user manually assigned a category (category_manual=1), the classifier's
   // fresh guess on this reindex is discarded so their choice sticks.
   const stmt = db.prepare(
-    `INSERT INTO sounds (path, filename, duration, channels, sample_rate, filesize, category, subcategory, confidence, matched_terms, folder)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO sounds (path, filename, duration, channels, sample_rate, filesize, category, subcategory, confidence, matched_terms, folder,
+       metadata_json, metadata_text, cat_id, project, scene, mtime, file_key, scan_token, catalog_version)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(path) DO UPDATE SET
        filename = excluded.filename,
        folder = excluded.folder,
@@ -241,6 +245,10 @@ export function insertSounds(db: DatabaseSync, rows: InsertableSound[]): void {
        channels = excluded.channels,
        sample_rate = excluded.sample_rate,
        filesize = excluded.filesize,
+       metadata_json = excluded.metadata_json, metadata_text = excluded.metadata_text,
+       cat_id = excluded.cat_id, project = excluded.project, scene = excluded.scene,
+       mtime = excluded.mtime, file_key = excluded.file_key,
+       scan_token = excluded.scan_token, catalog_version = excluded.catalog_version, missing = 0,
        category = CASE WHEN sounds.category_manual = 1 THEN sounds.category ELSE excluded.category END,
        subcategory = CASE WHEN sounds.category_manual = 1 THEN sounds.subcategory ELSE excluded.subcategory END,
        confidence = CASE WHEN sounds.category_manual = 1 THEN sounds.confidence ELSE excluded.confidence END,
@@ -260,7 +268,16 @@ export function insertSounds(db: DatabaseSync, rows: InsertableSound[]): void {
         row.subcategory,
         row.confidence,
         JSON.stringify(row.matched_terms),
-        row.folder
+        row.folder,
+        row.metadata ? JSON.stringify(row.metadata) : null,
+        searchableMetadata(row.metadata) || null,
+        row.metadata?.ucs?.catId ?? null,
+        row.metadata?.ixml?.project || null,
+        row.metadata?.ixml?.scene || null,
+        row.mtime ?? null,
+        row.fileKey ?? null,
+        row.scanToken ?? null,
+        row.catalogVersion ?? 0
       )
     }
     db.exec('COMMIT')
@@ -283,6 +300,11 @@ export interface SearchParams {
   folder?: string
   minConfidence?: number
   favoriteOnly?: boolean
+  catId?: string
+  project?: string
+  scene?: string
+  sampleRate?: number
+  availableOnly?: boolean
   sortBy?: SortColumn
   sortDir?: SortDir
   limit?: number
@@ -305,9 +327,10 @@ function buildOrderByClause(sortBy: SortColumn | undefined, sortDir: SortDir | u
   const col = SORT_COLUMN_SQL[sortBy]
   if (!col) return ''
   const dir = sortDir === 'desc' ? 'DESC' : 'ASC'
+  if (sortBy === 'filename') return ` ORDER BY ${col} ${dir}, s.id ${dir}`
   // NULLs always sort last regardless of direction — an unset duration/size
   // shouldn't jump to the top just because you sorted descending.
-  return ` ORDER BY ${col} IS NULL, ${col} ${dir}, s.filename COLLATE NOCASE ASC`
+  return ` ORDER BY ${col} IS NULL, ${col} ${dir}, s.filename COLLATE NOCASE ASC, s.id ASC`
 }
 
 interface SoundRowRaw {
@@ -324,9 +347,11 @@ interface SoundRowRaw {
   matched_terms: string | null
   favorite: number
   category_manual: number
+  metadata_json?: string | null
+  missing?: number
 }
 
-function parseRow(row: SoundRowRaw): SoundRow {
+function parseRow({ metadata_json, ...row }: SoundRowRaw): SoundRow {
   let matchedTerms: string[] = []
   if (row.matched_terms) {
     try {
@@ -339,7 +364,9 @@ function parseRow(row: SoundRowRaw): SoundRow {
     ...row,
     matched_terms: matchedTerms,
     favorite: row.favorite === 1,
-    category_manual: row.category_manual === 1
+    category_manual: row.category_manual === 1,
+    metadata: metadata_json ? JSON.parse(metadata_json) as MediaMetadata : undefined,
+    missing: row.missing === 1
   }
 }
 
@@ -347,7 +374,7 @@ export function getSoundByPath(db: DatabaseSync, path: string): SoundRow | null 
   const row = db
     .prepare(
       `SELECT id, filename, path, duration, channels, sample_rate, filesize,
-              category, subcategory, confidence, matched_terms, favorite, category_manual
+              category, subcategory, confidence, matched_terms, favorite, category_manual, metadata_json, missing
        FROM sounds WHERE path = ?`
     )
     .get(path) as SoundRowRaw | undefined
@@ -419,139 +446,56 @@ export function clearCategories(db: DatabaseSync, paths: string[]): void {
   }
 }
 
-export function searchSounds(db: DatabaseSync, params: SearchParams): SoundRow[] {
-  const {
-    query,
-    maxDuration,
-    channels,
-    category,
-    subcategory,
-    folder,
-    minConfidence,
-    favoriteOnly,
-    sortBy,
-    sortDir,
-    limit = 50,
-    offset = 0
-  } = params
+function matchingSource(params: SearchParams): { sql: string; args: (string | number)[] } {
   const clauses: string[] = []
-  const args: unknown[] = []
-
-  let sql: string
-  const match = ftsQuery(query)
+  const args: (string | number)[] = []
+  const match = ftsQuery(params.query)
   if (match) {
-    sql = `SELECT s.id, s.filename, s.path, s.duration, s.channels, s.sample_rate, s.filesize,
-                  s.category, s.subcategory, s.confidence, s.matched_terms, s.favorite, s.category_manual
-           FROM sounds_fts f
-           JOIN sounds s ON s.id = f.rowid
-           WHERE sounds_fts MATCH ?`
+    clauses.push('sounds_fts MATCH ?')
     args.push(match)
-  } else {
-    sql = `SELECT id, filename, path, duration, channels, sample_rate, filesize,
-                  category, subcategory, confidence, matched_terms, favorite, category_manual
-           FROM sounds s`
-    clauses.push('1=1')
   }
-
-  if (maxDuration !== undefined) {
-    clauses.push('s.duration IS NOT NULL AND s.duration < ?')
-    args.push(maxDuration)
+  const exact = [
+    ['channels', params.channels], ['category', params.category], ['subcategory', params.subcategory],
+    ['cat_id', params.catId], ['project', params.project], ['scene', params.scene], ['sample_rate', params.sampleRate]
+  ] as const
+  for (const [column, value] of exact) {
+    if (value === undefined) continue
+    clauses.push(`s.${column} = ?`)
+    args.push(value)
   }
-  if (channels !== undefined) {
-    clauses.push('s.channels = ?')
-    args.push(channels)
-  }
-  if (category !== undefined) {
-    clauses.push('s.category = ?')
-    args.push(category)
-  }
-  if (subcategory !== undefined) {
-    clauses.push('s.subcategory = ?')
-    args.push(subcategory)
-  }
-  if (folder) {
-    // Range on the indexed path column rather than LIKE, which would need escaping
-    // and can't use the index.
+  if (params.folder) {
     clauses.push('s.path >= ? AND s.path < ?')
-    args.push(...folderRange(folder))
+    args.push(...folderRange(params.folder))
   }
-  if (minConfidence !== undefined) {
+  if (params.maxDuration !== undefined) {
+    clauses.push('s.duration < ?')
+    args.push(params.maxDuration)
+  }
+  if (params.minConfidence !== undefined) {
     clauses.push('s.confidence >= ?')
-    args.push(minConfidence)
+    args.push(params.minConfidence)
   }
-  if (favoriteOnly) {
-    clauses.push('s.favorite = 1')
-  }
+  if (params.favoriteOnly) clauses.push('s.favorite = 1')
+  if (params.availableOnly) clauses.push('s.missing = 0')
+  // Keep FTS as the outer loop. A selective-looking category index can otherwise
+  // trigger an FTS prefix lookup for every candidate row.
+  const source = match ? 'sounds_fts CROSS JOIN sounds s ON s.id = sounds_fts.rowid' : 'sounds s'
+  return { sql: source + (clauses.length ? ' WHERE ' + clauses.join(' AND ') : ''), args }
+}
 
-  if (clauses.length > 0) {
-    sql += (match ? ' AND ' : ' WHERE ') + clauses.join(' AND ')
-  }
-
-  sql += buildOrderByClause(sortBy, sortDir)
-  sql += ' LIMIT ? OFFSET ?'
-  args.push(limit, offset)
-
-  const stmt = db.prepare(sql)
-  const rows = stmt.all(...(args as never[])) as unknown as SoundRowRaw[]
+export function searchSounds(db: DatabaseSync, params: SearchParams): SoundRow[] {
+  const { sql, args } = matchingSource(params)
+  const order = buildOrderByClause(params.sortBy, params.sortDir)
+  const rows = db.prepare(`SELECT s.id, s.path, s.filename, s.duration, s.channels, s.sample_rate,
+    s.filesize, s.category, s.subcategory, s.confidence, s.matched_terms, s.favorite, s.category_manual,
+    s.metadata_json, s.missing FROM ${sql}${order} LIMIT ? OFFSET ?`)
+    .all(...args, params.limit ?? 50, params.offset ?? 0) as unknown as SoundRowRaw[]
   return rows.map(parseRow)
 }
 
 export function countMatchingSounds(db: DatabaseSync, params: SearchParams): number {
-  const { query, maxDuration, channels, category, subcategory, folder, minConfidence, favoriteOnly } =
-    params
-  const clauses: string[] = []
-  const args: unknown[] = []
-
-  let sql: string
-  const match = ftsQuery(query)
-  if (match) {
-    sql = `SELECT COUNT(*) as c
-           FROM sounds_fts f
-           JOIN sounds s ON s.id = f.rowid
-           WHERE sounds_fts MATCH ?`
-    args.push(match)
-  } else {
-    sql = `SELECT COUNT(*) as c FROM sounds s`
-    clauses.push('1=1')
-  }
-
-  if (maxDuration !== undefined) {
-    clauses.push('s.duration IS NOT NULL AND s.duration < ?')
-    args.push(maxDuration)
-  }
-  if (channels !== undefined) {
-    clauses.push('s.channels = ?')
-    args.push(channels)
-  }
-  if (category !== undefined) {
-    clauses.push('s.category = ?')
-    args.push(category)
-  }
-  if (subcategory !== undefined) {
-    clauses.push('s.subcategory = ?')
-    args.push(subcategory)
-  }
-  if (folder) {
-    // Range on the indexed path column rather than LIKE, which would need escaping
-    // and can't use the index.
-    clauses.push('s.path >= ? AND s.path < ?')
-    args.push(...folderRange(folder))
-  }
-  if (minConfidence !== undefined) {
-    clauses.push('s.confidence >= ?')
-    args.push(minConfidence)
-  }
-  if (favoriteOnly) {
-    clauses.push('s.favorite = 1')
-  }
-
-  if (clauses.length > 0) {
-    sql += (match ? ' AND ' : ' WHERE ') + clauses.join(' AND ')
-  }
-
-  const stmt = db.prepare(sql)
-  const row = stmt.get(...(args as never[])) as { c: number }
-  return row?.c ?? 0
+  const { sql, args } = matchingSource(params)
+  return (db.prepare(`SELECT COUNT(*) AS count FROM ${sql}`).get(...args) as { count: number }).count
 }
 
 // Every word must match the start of a word in the name, category or folder, in
@@ -560,6 +504,7 @@ export function countMatchingSounds(db: DatabaseSync, params: SearchParams): num
 export function ftsQuery(raw: string | undefined): string | null {
   const words = (raw ?? '')
     .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
@@ -591,11 +536,8 @@ export function getCategoryFacets(db: DatabaseSync): CategoryFacet[] {
 
 // Folder hierarchy under `root`, with recursive sound counts.
 export function getFolderTree(db: DatabaseSync, root: string): FolderNode {
-  const rows = db.prepare('SELECT path FROM sounds').all() as { path: string }[]
-  return buildFolderTree(
-    rows.map((r) => r.path),
-    root
-  )
+  const rows = db.prepare('SELECT folder, COUNT(*) AS count FROM sounds GROUP BY folder').all() as unknown as { folder: string | null; count: number }[]
+  return buildFolderTree(rows.map(({ folder, count }) => ({ path: join(root, folder ?? '', '_'), count })), root)
 }
 
 // User-editable state of a sound, captured before and after an edit for undo/redo.

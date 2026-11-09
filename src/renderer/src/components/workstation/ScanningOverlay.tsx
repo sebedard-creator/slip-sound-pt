@@ -18,7 +18,7 @@ export function ScanningOverlay(props: ScanningOverlayProps) {
           <div class="w-full">
             <ProgressBar
               value={props.progressPct}
-              statusText={props.progress ? `${props.progress.done} / ${props.progress.total} files` : 'Scanning directory…'}
+              statusText={props.progress ? `${props.progress.done} files checked` : 'Scanning directory…'}
             />
           </div>
         </div>

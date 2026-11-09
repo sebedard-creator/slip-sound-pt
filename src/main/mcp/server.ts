@@ -90,7 +90,7 @@ const processingSchema = z
 
 export interface McpDeps {
   getLibrary: () => { folder: string; count: number } | null
-  openLibrary: (folderPath: string) => { folder: string; count: number }
+  openLibrary: (folderPath: string) => Promise<{ folder: string; count: number }>
   getRecentLibraries: () => McpRecentLibrary[]
   search: (params: McpSearchParams) => McpSoundRow[]
   countMatching: (params: McpSearchParams) => number
@@ -224,7 +224,7 @@ function buildMcpServer(deps: McpDeps): McpServer {
     },
     async ({ folderPath }) => {
       try {
-        const result = deps.openLibrary(folderPath)
+        const result = await deps.openLibrary(folderPath)
         return { content: [{ type: 'text', text: JSON.stringify(result) }] }
       } catch (err) {
         return {

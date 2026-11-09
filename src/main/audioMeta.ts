@@ -9,7 +9,6 @@ export interface AudioMeta {
 const EMPTY: AudioMeta = { duration: null, channels: null, sampleRate: null }
 
 export function readAudioMeta(filePath: string): AudioMeta {
-  const ext = filePath.slice(filePath.lastIndexOf('.')).toLowerCase()
   let fd: number
   try {
     fd = openSync(filePath, 'r')
@@ -21,22 +20,27 @@ export function readAudioMeta(filePath: string): AudioMeta {
     const head = Buffer.alloc(Math.min(size, 65536))
     readSync(fd, head, 0, head.length, 0)
 
-    switch (ext) {
-      case '.wav':
-        return parseWav(head, size)
-      case '.flac':
-        return parseFlac(head)
-      case '.ogg':
-        return parseOgg(head)
-      case '.mp3':
-        return parseMp3(head, size)
-      default:
-        return EMPTY
-    }
+    return parseAudioHeader(filePath, head, size)
   } catch {
     return EMPTY
   } finally {
     closeSync(fd)
+  }
+}
+
+export function parseAudioHeader(filePath: string, head: Buffer, size: number): AudioMeta {
+  switch (filePath.slice(filePath.lastIndexOf('.')).toLowerCase()) {
+    case '.wav':
+    case '.bwf':
+      return parseWav(head, size)
+    case '.flac':
+      return parseFlac(head)
+    case '.ogg':
+      return parseOgg(head)
+    case '.mp3':
+      return parseMp3(head, size)
+    default:
+      return EMPTY
   }
 }
 
