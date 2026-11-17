@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -40,7 +40,7 @@ let root: string
 let storage: string
 
 beforeEach(async () => {
-  temp = await mkdtemp(join(tmpdir(), 'phase1-catalog-'))
+  temp = await realpath(await mkdtemp(join(tmpdir(), 'phase1-catalog-')))
   root = join(temp, 'media')
   storage = join(temp, 'local')
   await mkdir(root)
