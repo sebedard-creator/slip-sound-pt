@@ -3,6 +3,7 @@
 import argparse
 import json
 import plistlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,21 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULES = ROOT / "node_modules"
 ELECTRON = MODULES / "electron" / "dist"
 HELPER = ROOT / "ptsl-local" / "spot.cjs"
+
+
+def verify_monterey_binary(binary):
+    subprocess.run(["lipo", str(binary), "-verify_arch", "x86_64"], check=True)
+    commands = subprocess.check_output(["otool", "-l", str(binary)], text=True)
+    versions = []
+    for command in re.split(r"(?m)^Load command \d+\s*$", commands):
+        field = "minos" if re.search(r"\bcmd LC_BUILD_VERSION\b", command) else (
+            "version" if re.search(r"\bcmd LC_VERSION_MIN_MACOSX\b", command) else None)
+        if field:
+            version = re.search(rf"(?m)^\s*{field}\s+(\d+)\.(\d+)(?:\.(\d+))?", command)
+            if version:
+                versions.append(version.groups())
+    if not versions or any(tuple(int(part or 0) for part in version) > (12, 0, 0) for version in versions):
+        raise RuntimeError(f"Binary requires a macOS version newer than Monterey: {binary}")
 
 
 def copy_dependencies(stage, package):
@@ -56,8 +72,10 @@ def stage_app(output, compiled):
         CFBundleIconFile="slip-sound.icns",
         CFBundleShortVersionString="2.3.0",
         CFBundleVersion="2.3.0",
+        LSMinimumSystemVersion="12.0",
         NSDocumentsFolderUsageDescription="Slip Sound opens sound catalogs and exports audio.",
         NSDownloadsFolderUsageDescription="Slip Sound opens sound catalogs and exports audio.",
+        NSAppleEventsUsageDescription="Slip Sound sends prepared audio to the selected track and edit insertion in Pro Tools.",
     )
     plist.write_bytes(plistlib.dumps(info))
     (contents / "MacOS" / "Electron").rename(contents / "MacOS" / "Slip Sound Beta")
@@ -69,7 +87,13 @@ def stage_app(output, compiled):
     for name in ("LICENSE", "LICENSES.chromium.html"):
         shutil.copy2(ELECTRON / name, resources / f"Electron-{name}")
 
-    with tempfile.TemporaryDirectory(dir=output) as temporary:
+    pack_application(app, compiled)
+    return app
+
+
+def pack_application(app, compiled):
+    resources = app / "Contents" / "Resources"
+    with tempfile.TemporaryDirectory(dir=app.parent) as temporary:
         stage = Path(temporary)
         shutil.copytree(compiled, stage / "out")
         shutil.copytree(ROOT / "resources", stage / "resources")
@@ -77,13 +101,20 @@ def stage_app(output, compiled):
         copy_dependencies(stage, package)
         package.update(name="slip-sound-beta", productName="Slip Sound Beta")
         (stage / "package.json").write_text(json.dumps(package))
-        subprocess.run([str(MODULES / ".bin" / "asar"), "pack", str(stage), str(resources / "app.asar")],
+        archive = resources / "app.asar.partial"
+        subprocess.run([str(MODULES / ".bin" / "asar"), "pack", str(stage), str(archive)],
                        check=True)
-    return app
+        archive.replace(resources / "app.asar")
 
 
 def finalize_app(app, ffmpeg):
     resources = app / "Contents" / "Resources"
+    verify_monterey_binary(ffmpeg)
+    verify_monterey_binary(app / "Contents/MacOS/Slip Sound Beta")
+    verify_monterey_binary(app / "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework")
+    libraries = subprocess.check_output(["otool", "-L", str(ffmpeg)], text=True).splitlines()[1:]
+    if any(not line.strip().startswith(("/usr/lib/", "/System/Library/")) for line in libraries if line.strip()):
+        raise RuntimeError("FFmpeg depends on libraries outside macOS; rebuild it with the provided script")
     shutil.copy2(ffmpeg, resources / "ffmpeg")
     for label, license_file in {
         "FFmpeg-LGPL.txt": ffmpeg.parent / "COPYING.LGPLv2.1",
@@ -91,8 +122,22 @@ def finalize_app(app, ffmpeg):
         "libvorbis-COPYING.txt": ffmpeg.parent.parent / "libvorbis-1.3.7" / "COPYING",
     }.items():
         shutil.copy2(license_file, resources / label)
+    native = resources / "pro-tools-spot-legacy.partial"
+    subprocess.run(["xcrun", "clang", "-fobjc-arc", "-arch", "x86_64", "-mmacosx-version-min=12.0",
+                    str(ROOT / "ptsl-local/spot-legacy.m"), "-framework", "AppKit",
+                    "-framework", "CoreServices", "-o", str(native)], check=True)
+    verify_monterey_binary(native)
+    native.replace(resources / "pro-tools-spot-legacy")
     subprocess.run(["xattr", "-cr", str(app)], check=True)
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
+    with tempfile.TemporaryDirectory(prefix="spot-file-reference-", dir=app.parent) as temporary:
+        fixture = Path(temporary) / 'écho & "test".wav'
+        fixture.write_bytes(b"alias fixture")
+        result = json.loads(subprocess.check_output(
+            [str(resources / "pro-tools-spot-legacy"), "--check-file", str(fixture)], text=True))
+        if result.get("fileReference") is not True or result.get("status") != 0:
+            raise RuntimeError(f"The native Pro Tools file reference check failed: {result}")
+        print("Pro Tools filesystem Alias check: OK")
     return app
 
 

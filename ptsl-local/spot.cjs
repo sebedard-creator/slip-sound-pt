@@ -1,16 +1,23 @@
 const {execFileSync} = require('node:child_process');
-function usesPTSL3() {
-  if (process.env.SLIP_SOUND_PTSL3 === '1') return true;
+const {existsSync, realpathSync} = require('node:fs');
+const {dirname, join, relative, isAbsolute, sep} = require('node:path');
+function proToolsVersion() {
   try {
     const version = execFileSync('/usr/libexec/PlistBuddy', [
       '-c', 'Print :CFBundleShortVersionString', '/Applications/Pro Tools.app/Contents/Info.plist'
     ], {encoding:'utf8', timeout:1000, stdio:['ignore','pipe','ignore']}).trim();
-    return /^(?:20)?24\.3(?:\.|$)/.test(version);
+    return version;
   } catch {
-    return false;
+    return null;
   }
 }
-const legacy = usesPTSL3();
+const version = proToolsVersion();
+const legacy = process.env.SLIP_SOUND_PTSL3 === '1' || /^(?:20)?24\.3(?:\.|$)/.test(version || '');
+const legacyHelper = join(__dirname, 'pro-tools-spot-legacy');
+if (process.argv[2] === '--capabilities') {
+  console.log(JSON.stringify({version, directSpot: Boolean(version) && (!legacy || existsSync(legacyHelper))}));
+  process.exit(0);
+}
 const http2 = require('node:http2');
 const server = http2.connect('http://127.0.0.1:31416');
 server.on('error', () => {});
@@ -80,17 +87,19 @@ async function call(command, body) {
 }
 let importStarted = false;
 async function spot() {
-  const [wav, sampleRate, bitDepth, channelCount, channelMask, expectedTarget] = process.argv.slice(2);
+  const [wav, sampleRate, bitDepth, channelCount, channelMask, expectedTarget, frames] = process.argv.slice(2);
   const pathOnly = wav === '--session-path';
   const inspecting = pathOnly || wav === '--session';
-  const format = {1:'TFormat_Mono', 2:'TFormat_Stereo', 6:'TFormat_5_1'}[channelCount];
+  const formats = legacy ? {1:'TF_Mono', 2:'TF_Stereo', 6:'TF_5_1'} : {1:'TFormat_Mono', 2:'TFormat_Stereo', 6:'TFormat_5_1'};
+  const format = formats[channelCount];
   if (!inspecting && (!format || (channelCount === '6' && channelMask !== '63'))) {
     throw Error('Direct placement supports mono, stereo and standard interleaved 5.1 WAV.');
   }
-  const expectedDepth = {16:'BDepth_16', 24:'BDepth_24', 32:'BDepth_32Float'}[bitDepth];
+  const depths = {Bit16:16, Bit24:24, Bit32Float:32, BDepth_16:16, BDepth_24:24, BDepth_32Float:32};
+  const expectedDepth = {16:16, 24:24, 32:32}[bitDepth];
   if (!inspecting && !expectedDepth) throw Error('Choose a supported WAV bit depth.');
-  if (legacy && !pathOnly) {
-    throw Error('This version of Pro Tools cannot use direct Spot with Slip Sound. Export a WAV to the session Audio Files folder, then import it in Pro Tools.');
+  if (legacy && !inspecting && !existsSync(legacyHelper)) {
+    throw Error('The Pro Tools 2024.3 Spot helper is missing. Install the updated macOS build.');
   }
   if (legacy) await call(13);
   const registration = await call(70, {company_name:'Slip Sound Local', application_name:'Slip Sound Spot'});
@@ -104,31 +113,51 @@ async function spot() {
     const {session_path} = await call(43);
     const {sample_rate} = await call(35);
     const {current_setting} = await call(36);
-    const {in_time, out_time} = await call(131, {location_type:'TLType_Samples'});
-    const {track_list} = await call(3);
-    const selected = track_list.filter(track => track.track_attributes?.is_selected === 'TAState_SetExplicitly');
+    const {in_time, out_time} = legacy
+      ? await call(82, {time_scale:'Samples'})
+      : await call(131, {location_type:'TLType_Samples'});
+    const {track_list} = await call(3, legacy ? {
+      pagination_request: {limit:1000, offset:0},
+      track_filter_list: [{filter:'Selected', is_inverted:false}],
+      is_filter_list_additive: false
+    } : undefined);
+    const selectedStates = legacy
+      ? ['SetExplicitly', 'SetExplicitlyAndImplicitly', 'SetImplicitly']
+      : ['TAState_SetExplicitly', 'TAState_SetExplicitlyAndImplicitly'];
+    const selected = (track_list || []).filter(track => selectedStates.includes(track.track_attributes?.is_selected));
+    const audioType = legacy ? 'TT_Audio' : 'TType_Audio';
+    const rate = Number(String(sample_rate).replace(/^(SR_|SRate_)/, ''));
+    const depth = depths[current_setting];
+    const position = /^\d+$/.test(in_time) && in_time === out_time ? in_time : null;
+    if (legacy) {
+      const {edit_mode_options} = await call(79);
+      if (!edit_mode_options?.link_track_and_edit_selection || !edit_mode_options?.link_timeline_and_edit_selection) {
+        throw Error('Enable Link Track and Edit Selection and Link Timeline and Edit Selection in Pro Tools.');
+      }
+      const transport = await call(59);
+      if (transport.current_setting !== 'TS_TransportStopped') throw Error('Stop Pro Tools before placing audio.');
+    }
     if (!session_path?.path) throw Error('Open a saved Pro Tools session.');
     if (inspecting) {
-      const track = selected.length === 1 && selected[0].type === 'TType_Audio' ? selected[0] : null;
+      const track = selected.length === 1 && selected[0].type === audioType ? selected[0] : null;
       return {
         sessionPath: session_path.path,
-        sampleRate: Number(sample_rate?.replace('SRate_', '')),
-        bitDepth: {BDepth_16:16, BDepth_24:24, BDepth_32Float:32}[current_setting],
+        sampleRate: rate,
+        bitDepth: depth,
         name: track?.name ?? null,
-        channels: {TFormat_Mono:1, TFormat_Stereo:2, TFormat_5_1:6}[track?.format] ?? null,
-        position: /^\d+$/.test(in_time) && in_time === out_time ? in_time : null,
+        channels: Object.entries(formats).find(([, value]) => value === track?.format)?.[0] * 1 || null,
+        position,
+        requiresPersistentSource: legacy,
         token: JSON.stringify([session_path.path, track?.id, in_time, sample_rate, current_setting])
       };
     }
-    if (sample_rate !== 'SRate_' + sampleRate || current_setting !== expectedDepth) {
-      const rate = sample_rate?.replace('SRate_', '');
-      const depth = current_setting?.replace('BDepth_', '').replace('Float', '-bit float');
+    if (rate !== Number(sampleRate) || depth !== expectedDepth) {
       throw Error('Match the Pro Tools session format (' + rate + ' Hz, ' + depth + ').');
     }
-    if (!/^\d+$/.test(in_time) || in_time !== out_time) throw Error('Place a single edit cursor in Pro Tools.');
-    if (selected.length !== 1 || selected[0].type !== 'TType_Audio' || selected[0].format !== format || !selected[0].id) {
+    if (!position) throw Error('Place a single edit cursor in Pro Tools.');
+    if (selected.length !== 1 || selected[0].type !== audioType || selected[0].format !== format || !selected[0].id) {
       const layout = {1:'mono', 2:'stereo', 6:'5.1'}[channelCount];
-      const compatible = track_list.filter(track => track.type === 'TType_Audio' && track.format === format);
+      const compatible = track_list.filter(track => track.type === audioType && track.format === format);
       const names = compatible.map(track => '“' + track.name + '”').join(', ');
       throw Error('Select one ' + layout + ' audio track by clicking its name in Pro Tools.' +
         (names ? ' Compatible tracks: ' + names + '.' : ' Create a ' + layout + ' audio track first.'));
@@ -142,6 +171,30 @@ async function spot() {
   if (expectedTarget && expectedTarget !== before.token) {
     throw Error('The Pro Tools target changed. Refresh the target before placing.');
   }
+  if (legacy) {
+    if (!expectedTarget) throw Error('Refresh the Pro Tools target before placing.');
+    const sampleCount = Number(frames);
+    if (!Number.isSafeInteger(sampleCount) || sampleCount < 1 || sampleCount > 2147483647) {
+      throw Error('This audio is too long for the Pro Tools 2024.3 Spot protocol. Use manual WAV export.');
+    }
+    const audioFolder = realpathSync(join(dirname(before.path), 'Audio Files'));
+    const source = realpathSync(wav);
+    const localPath = relative(audioFolder, source);
+    if (!localPath || localPath === '..' || localPath.startsWith('..' + sep) || isAbsolute(localPath)) {
+      throw Error('Prepare this WAV in the session Audio Files folder before placing it.');
+    }
+    const options = {encoding:'utf8', timeout:70000, maxBuffer:256 * 1024};
+    const authorization = JSON.parse(execFileSync(legacyHelper, ['--authorize'], options));
+    if (authorization.error) return authorization;
+    if (!authorization.authorized || !Number.isInteger(authorization.pid) || authorization.pid < 1) {
+      throw Error('Could not authorize the Pro Tools Spot connection.');
+    }
+    // Consent can take time. Re-read the session, selected track and cursor after the prompt.
+    if ((await target()).token !== before.token) throw Error('The Pro Tools target changed. Refresh the target before placing.');
+    // The legacy Apple Event references this persistent WAV; it does not promise an independent copy.
+    importStarted = true;
+    return JSON.parse(execFileSync(legacyHelper, [source, String(sampleCount), String(authorization.pid)], options));
+  }
   importStarted = true;
   const imported = await call(123, {file_list:[wav], audio_operations:'AOperations_CopyAudio'});
   const files = imported.file_list?.flatMap(entry => entry.destination_file_list || []) || [];
@@ -151,7 +204,6 @@ async function spot() {
     throw Error('Pro Tools did not return the expected clip IDs for the imported WAV.');
   }
   if (expectedTarget) {
-    const { realpathSync } = require('node:fs');
     const source = realpathSync(wav);
     if (files.some(file => !file.file_path || realpathSync(file.file_path) === source)) {
       throw Error('Pro Tools did not confirm an independent audio copy.');
@@ -168,7 +220,7 @@ async function spot() {
   return {message:'Placed on ' + before.name + ' at sample ' + before.position + '.'};
 }
 spot().then(result => {
-  console.log(JSON.stringify({...result, retryable:false}));
+  console.log(JSON.stringify({...result, retryable:result.retryable === true}));
 }).catch(error => {
   const suffix = importStarted ? ' Check the Pro Tools Clip List and timeline before preparing another transfer.' : '';
   console.log(JSON.stringify({error:error.message + suffix, retryable:!importStarted}));

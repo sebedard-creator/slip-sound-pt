@@ -37,16 +37,18 @@ tar xf "$archives/ffmpeg-6.1.1.tar.xz"
 (
   cd ffmpeg-6.1.1
   PKG_CONFIG_PATH="$prefix/lib/pkgconfig" ./configure --prefix="$prefix" \
+    --arch=x86_64 --cpu=generic --target-os=darwin \
     --pkg-config="$prefix/bin/pkgconf" --pkg-config-flags=--static --disable-autodetect --disable-x86asm --disable-doc --disable-debug \
-    --disable-ffplay --disable-ffprobe --disable-network --disable-avdevice \
-    --disable-everything --enable-ffmpeg --enable-swresample \
-    --enable-libvorbis --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib" \
+    --disable-ffplay --disable-ffprobe --disable-network \
+    --disable-everything --enable-ffmpeg --enable-swresample --enable-avdevice \
+    --enable-libvorbis --extra-cflags="${CFLAGS:-} -I$prefix/include" --extra-ldflags="${LDFLAGS:-} -L$prefix/lib" \
     --enable-protocol=file,pipe \
+    --enable-indev=lavfi \
     --enable-demuxer=wav,aiff,flac,mp3,ogg,mov,aac,matroska,caf,au \
     --enable-decoder='pcm_*,adpcm_*,flac,mp3,vorbis,opus,aac,alac' \
     --enable-parser=aac,flac,mpegaudio,opus,vorbis \
     --enable-muxer=wav,ogg,pcm_f32le,null \
     --enable-encoder=pcm_s16le,pcm_s24le,pcm_f32le,libvorbis \
-    --enable-filter='abuffer,abuffersink,aformat,afade,aresample,asetrate,asetpts,asplit,atrim,atempo,areverse,ebur128,equalizer,highpass,lowpass,pan,volume'
+    --enable-filter='abuffer,abuffersink,aevalsrc,aformat,afade,aresample,asetrate,asetpts,asplit,atrim,atempo,areverse,ebur128,equalizer,highpass,lowpass,pan,volume'
   make -j"$jobs" ffmpeg
 )

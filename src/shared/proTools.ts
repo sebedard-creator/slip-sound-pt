@@ -43,6 +43,8 @@ export interface ProToolsTransfer {
 
 export interface ProToolsTarget {
   sessionPath?: string
+  // Legacy Spot references the rendered WAV instead of copying it into the session.
+  requiresPersistentSource?: boolean
   sampleRate: number
   bitDepth: SessionAudioProfile['bitDepth']
   name: string | null

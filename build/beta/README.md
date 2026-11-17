@@ -1,5 +1,10 @@
 # Slip Sound Beta for macOS
 
+For the macOS 12.7.6 Intel / Pro Tools Ultimate 2024.3.1 build, follow
+[MONTEREY.md](MONTEREY.md). The root `Build-Monterey.command` automates the
+native build without requiring Bun, Homebrew, or a preinstalled Node runtime.
+The manual build instructions below describe the original beta workflow.
+
 Install the dependencies in the `phase2` directory using the provided Bun lockfile. The Pro Tools helper is included at `ptsl-local/spot.cjs` in the repository. Use an Intel macOS build host with Xcode Command Line Tools, Python 3.9+, Node 22, and Electron 39.8.10 in `node_modules/electron/dist`.
 
 From `phase2`:

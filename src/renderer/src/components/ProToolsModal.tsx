@@ -55,7 +55,7 @@ export default function ProToolsModal(props: { row: SoundRow; region: TransferRe
   void window.api.proToolsSpotAvailable().then(available => {
     setSpotAvailable(available)
     if (available) void refreshTarget()
-  })
+  }).catch(() => setSpotAvailable(false))
   function refreshOnFocus(): void {
     if (spotAvailable()) void refreshTarget()
   }
@@ -180,6 +180,9 @@ export default function ProToolsModal(props: { row: SoundRow; region: TransferRe
       </>}>
       <div class="flex flex-col gap-3">
         <p class="font-semibold break-all">{props.row.filename}</p>
+        <Show when={spotAvailable() === false}>
+          <p role="status">Direct placement is unavailable. Prepare WAVs below, then import them or drag them into Pro Tools.</p>
+        </Show>
         <Show when={spotAvailable()}>
           <div class="flex flex-wrap items-start justify-between gap-2 p-3 bg-[#333d48] rounded">
             <div class="flex flex-col gap-1">

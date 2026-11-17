@@ -18,6 +18,8 @@ asarUnpack:
   - node_modules/ffmpeg-static/**
 
 extraResources:
+  - from: ptsl-local/spot.cjs
+    to: pro-tools-spot.cjs
   - from: src/renderer/src/assets/fonts/OFL.txt
     to: licenses/fonts-OFL.txt
 
@@ -69,11 +71,13 @@ deb:
   artifactName: ${productName}-Linux-${version}.${ext}
 
 mac:
+  minimumSystemVersion: '12.0'
   icon: build/icon.icns
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
-    - NSDocumentsFolderUsageDescription: Slip Sound requests access to your Documents folder to index audio samples.
-    - NSDownloadsFolderUsageDescription: Slip Sound requests access to your Downloads folder to index audio samples.
+    NSDocumentsFolderUsageDescription: Slip Sound requests access to your Documents folder to index audio samples.
+    NSDownloadsFolderUsageDescription: Slip Sound requests access to your Downloads folder to index audio samples.
+    NSAppleEventsUsageDescription: Slip Sound sends prepared audio to the selected track and edit insertion in Pro Tools.
   notarize: false
   artifactName: ${productName}-macOS-${version}.${ext}
 
@@ -84,6 +88,6 @@ npmRebuild: false
 
 publish:
   provider: github
-  owner: stuyk
-  repo: slip-sound
+  owner: sebedard-creator
+  repo: slip-sound-seb
   releaseType: draft

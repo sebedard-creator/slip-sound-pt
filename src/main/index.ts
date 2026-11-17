@@ -627,12 +627,22 @@ app.whenReady().then(() => {
   const spotAttempts = new WeakSet<ProToolsTransfer>()
   let spotting = false
   const spotHelper = process.env.SLIP_SOUND_SPOT_HELPER ??
-    (app.isPackaged ? join(process.resourcesPath, 'pro-tools-spot.cjs') : undefined)
-  const spotAvailable = (): boolean =>
+    (app.isPackaged ? join(process.resourcesPath, 'pro-tools-spot.cjs') : join(app.getAppPath(), 'ptsl-local', 'spot.cjs'))
+  const helperAvailable = (): boolean =>
     process.platform === 'darwin' && Boolean(spotHelper && isAbsolute(spotHelper) && existsSync(spotHelper))
 
-  async function callSpotHelper(args: string[], timeout = 90_000): Promise<ProToolsPlacement & { target?: ProToolsTarget; sessionPath?: string }> {
-    if (!spotHelper || !spotAvailable()) throw new Error('Launch Slip Sound with the local Pro Tools helper.')
+  async function spotAvailable(): Promise<boolean> {
+    if (!helperAvailable()) return false
+    try {
+      const capabilities = await callSpotHelper(['--capabilities'], 4_000)
+      return capabilities.directSpot === true
+    } catch {
+      return false
+    }
+  }
+
+  async function callSpotHelper(args: string[], timeout = 90_000): Promise<ProToolsPlacement & { target?: ProToolsTarget; sessionPath?: string; directSpot?: boolean }> {
+    if (!spotHelper || !helperAvailable()) throw new Error('Launch Slip Sound with the local Pro Tools helper.')
     const { stdout } = await runSpotHelper(process.execPath, [spotHelper, ...args], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout
     })
@@ -660,7 +670,7 @@ app.whenReady().then(() => {
   }
 
   async function sessionAudioFiles(): Promise<string | undefined> {
-    if (!spotAvailable()) return
+    if (!helperAvailable()) return
     const result = await callSpotHelper(['--session-path'], 4_000).catch(() => undefined)
     const openPath = result?.sessionPath
     if (typeof openPath !== 'string' || !isAbsolute(openPath)) return
@@ -682,7 +692,7 @@ app.whenReady().then(() => {
     const [file] = transfer.files
     return callSpotHelper([
       file.path, String(transfer.profile.sampleRate), String(transfer.profile.bitDepth),
-      String(file.channels), String(file.channelMask), ...(targetToken ? [targetToken] : [])
+      String(file.channels), String(file.channelMask), targetToken ?? '', String(transfer.outputFrames)
     ])
   }
 
@@ -708,9 +718,17 @@ app.whenReady().then(() => {
         throw new Error('Choose a file from the active catalog.')
       }
       await requireCatalogMedia(request.sourcePath)
-      stage = await mkdtemp(join(tmpdir(), 'slip-sound-spot-'))
+      let destination: string
+      if (target.requiresPersistentSource) {
+        const folder = await sessionAudioFiles()
+        if (!folder) throw new Error('Open a saved Pro Tools session with an Audio Files folder.')
+        destination = folder
+      } else {
+        stage = await mkdtemp(join(tmpdir(), 'slip-sound-spot-'))
+        destination = stage
+      }
       const processing = input.processing && input.excludeFades ? withoutFades(input.processing) : input.processing
-      const transfer = await prepareProToolsTransfer(request, stage, processing)
+      const transfer = await prepareProToolsTransfer(request, destination, processing)
       if (transfer.files[0].channels !== target.channels) {
         throw new Error('The WAV channel layout does not match the selected Pro Tools track.')
       }
@@ -733,7 +751,7 @@ app.whenReady().then(() => {
   })
 
   ipcMain.handle('protools:spot', async (_event, id: string) => {
-    if (!spotAvailable()) throw new Error('Launch Slip Sound with the local Pro Tools helper.')
+    if (!(await spotAvailable())) throw new Error('Direct placement is unavailable. Prepare WAVs and import or drag them into Pro Tools.')
     const transfer = preparedTransfers.get(id)
     if (!transfer || transfer.files.length !== 1) throw new Error('Prepare a single interleaved WAV.')
     if (spotting || spotAttempts.has(transfer)) throw new Error('Check Pro Tools for the existing placement attempt.')
@@ -742,9 +760,9 @@ app.whenReady().then(() => {
     if (!current.isFile() || current.size !== file.bytes) throw new Error('Prepare the transfer again. The WAV changed.')
     spotting = true
     try {
-      const target = activeProject?.sessionPath ? await readProjectSpotTarget() : undefined
+      const target = await readProjectSpotTarget()
       spotAttempts.add(transfer)
-      const result = await placeTransfer(transfer, target?.token)
+      const result = await placeTransfer(transfer, target.token)
       if (result.retryable) spotAttempts.delete(transfer)
       return result
     } catch (error) {
