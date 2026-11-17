@@ -57,7 +57,8 @@ if [ ! -e "$build_root/installer-stage/Applications" ] && [ ! -L "$build_root/in
   ln -s /Applications "$build_root/installer-stage/Applications"
 fi
 mkdir -p "$HOME/Downloads"
-image="$HOME/Downloads/Slip-Sound-Spot-2024-Intel-$(date +%Y%m%d-%H%M%S).dmg"
+version="$(node -p 'require("./package.json").version')"
+image="$HOME/Downloads/Slip-Sound-Seb-$version-macOS-Intel-$(date +%Y%m%d-%H%M%S).dmg"
 hdiutil create -volname 'Slip Sound Spot 2024 Intel' -srcfolder installer-stage -format UDZO "$image"
 shasum -a 256 "$image" > "$image.sha256"
 printf '\nImage créée : %s\nJournal : %s/update-spot.log\n' "$image" "$build_root"

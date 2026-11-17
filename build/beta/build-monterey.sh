@@ -75,7 +75,7 @@ ffmpeg="$build_root/ffmpeg-build/ffmpeg-6.1.1/ffmpeg"
 # The package excludes ffmpeg-static's prebuilt executable. Tests and the app use this build instead.
 cp "$ffmpeg" node_modules/ffmpeg-static/ffmpeg
 npm run typecheck
-npx --no-install vitest run src/main/proToolsCompatibility.test.ts src/main/proToolsTransfer.test.ts src/main/processing.integration.test.ts
+npm test
 npx --no-install electron-vite build --outDir out-mac-beta
 
 mkdir installer-stage
@@ -86,11 +86,12 @@ ELECTRON_RUN_AS_NODE=1 "$application/Contents/MacOS/Slip Sound Beta" \
   -e 'const {DatabaseSync}=require("node:sqlite"); const db=new DatabaseSync(":memory:"); db.close(); console.log("Electron / SQLite OK")'
 ln -s /Applications installer-stage/Applications
 mkdir -p "$HOME/Downloads"
-image="$HOME/Downloads/Slip-Sound-Monterey-Intel-$(date +%Y%m%d-%H%M%S).dmg"
+version="$(node -p 'require("./package.json").version')"
+image="$HOME/Downloads/Slip-Sound-Seb-$version-macOS-Intel-$(date +%Y%m%d-%H%M%S).dmg"
 hdiutil create -volname 'Slip Sound Monterey Intel' -srcfolder installer-stage -format UDZO "$image"
 shasum -a 256 "$image" > "$image.sha256"
 printf '\nImage créée : %s\nJournal : %s/build-monterey.log\n' "$image" "$build_root"
 mkdir -p "$source_root/Resultats-Mac"
 cp "$image" "$image.sha256" "$build_root/build-monterey.log" "$source_root/Resultats-Mac/" \
   || printf 'Le résultat reste disponible dans Téléchargements ; la copie vers le partage a échoué.\n'
-open -R "$image"
+if [ "${CI:-}" != true ]; then open -R "$image"; fi

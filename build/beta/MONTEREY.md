@@ -35,7 +35,7 @@ les tests de compatibilité Pro Tools, de transferts WAV et de traitement audio,
 puis vérifie les architectures, les versions minimales de macOS et la signature.
 Un test natif vérifie aussi la disponibilité de SQLite dans Electron.
 
-Le résultat est une image `Slip-Sound-Monterey-Intel-<date>.dmg` dans
+Le résultat est une image `Slip-Sound-Seb-<version>-macOS-Intel-<date>.dmg` dans
 `~/Downloads`, accompagnée de son empreinte SHA-256. Le script copie aussi le
 DMG et son journal dans `Resultats-Mac`, à côté des sources sur le partage.
 Aucune application existante n'est remplacée automatiquement.
@@ -64,7 +64,7 @@ macOS 12.7.6 et Pro Tools 2024.3.1.
 Lancez `Update-Spot.command` depuis le partage avec la même méthode que
 `Build-Monterey.command`. Ce script réutilise le dossier local `build.ZrFGGJ`,
 ses dépendances et FFmpeg déjà compilé. Il ne crée pas de nouveau dossier de
-compilation. Il produit un DMG `Slip-Sound-Spot-2024-Intel-<date>.dmg`.
+compilation. Il produit un DMG `Slip-Sound-Seb-<version>-macOS-Intel-<date>.dmg`.
 
 Quittez Slip Sound, puis installez l'application du nouveau DMG dans
 Applications en remplaçant la précédente version bêta.

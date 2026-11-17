@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.0 — 2026-11-17 — Slip Sound Seb baseline
+
+First baseline release of this fork, derived from the GuillaumeAZ codebase and the original Slip Sound 2.3.0.
+
+- Validated on Intel macOS 12.7.6 with Pro Tools Ultimate 2024.3.1.
+- Direct Spot for full sounds, regions and processed audio using PTSL 3 and the legacy macOS Spot protocol.
+- Persistent Spot WAVs in the session's Audio Files folder, with target validation and macOS automation consent.
+- Dedicated Monterey-compatible FFmpeg and Electron packaging with native Alias, architecture and SQLite checks.
+- Clean application packaging excludes personal settings, catalogs, audio libraries and MCP connection files.
+- Repository cleanup and a single npm dependency lockfile.
+
+The application bundle retains its existing identity to preserve settings for current users. New users start with an empty local profile.
+
+The entries below document the upstream Slip Sound release history.
+
 ## v2.3.0
 
 ### Added

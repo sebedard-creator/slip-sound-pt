@@ -1,0 +1,53 @@
+name: Build macOS Intel release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-intel-release
+  cancel-in-progress: false
+
+jobs:
+  dmg:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the Monterey-compatible DMG from a clean checkout
+        run: bash build/beta/build-monterey.sh
+
+      - name: Check the distributed image and an empty user profile
+        shell: bash
+        run: |
+          image=$(find Resultats-Mac -maxdepth 1 -name '*.dmg' -print)
+          test -f "$image"
+          mount="$RUNNER_TEMP/release-image"
+          mkdir -p "$mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+          trap 'hdiutil detach "$mount"' EXIT
+          version=$(node -p 'require("./package.json").version')
+          actual=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mount/Slip Sound Beta.app/Contents/Info.plist")
+          test "$actual" = "$version"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test build/beta/test-verify-release.cjs
+          node build/beta/verify-release.cjs "$mount" | tee Resultats-Mac/release-validation.json
+
+      - name: Upload the validated release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-intel-release
+          path: |
+            Resultats-Mac/*.dmg
+            Resultats-Mac/*.sha256
+            Resultats-Mac/release-validation.json
+            Resultats-Mac/build-monterey.log
+          if-no-files-found: error
+          retention-days: 14

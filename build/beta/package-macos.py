@@ -70,8 +70,6 @@ def stage_app(output, compiled):
         CFBundleDisplayName="Slip Sound Beta",
         CFBundleExecutable="Slip Sound Beta",
         CFBundleIconFile="slip-sound.icns",
-        CFBundleShortVersionString="2.3.0",
-        CFBundleVersion="2.3.0",
         LSMinimumSystemVersion="12.0",
         NSDocumentsFolderUsageDescription="Slip Sound opens sound catalogs and exports audio.",
         NSDownloadsFolderUsageDescription="Slip Sound opens sound catalogs and exports audio.",
@@ -105,6 +103,10 @@ def pack_application(app, compiled):
         subprocess.run([str(MODULES / ".bin" / "asar"), "pack", str(stage), str(archive)],
                        check=True)
         archive.replace(resources / "app.asar")
+        plist = app / "Contents" / "Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        info.update(CFBundleShortVersionString=package["version"], CFBundleVersion=package["version"])
+        plist.write_bytes(plistlib.dumps(info))
 
 
 def finalize_app(app, ffmpeg):

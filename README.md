@@ -34,7 +34,13 @@ Compared with the GuillaumeAZ codebase, this fork adds:
 
 **Intel Mac running macOS 12.7.6 with Pro Tools Ultimate 2024.3.1.** Other configurations have not been validated for this fork.
 
-Working baseline: [`macos12-pt2024.3.1-stable`](https://github.com/sebedard-creator/slip-sound-seb/tree/macos12-pt2024.3.1-stable).
+Baseline release: **[1.0.0](https://github.com/sebedard-creator/slip-sound-seb/releases/tag/v1.0.0)**.
+
+## Install
+
+Download the Intel DMG from the release page, open it and drag **Slip Sound Beta.app** into Applications. The existing bundle identity is retained for compatibility with earlier installations.
+
+The image contains no personal settings, projects, catalogs or audio libraries. New users start with an empty profile; existing users keep the settings already stored on their Mac. This baseline is ad hoc signed and is not notarized; macOS may require approval through **Open** or **Open Anyway** on first launch.
 
 ## Build on the Mac
 
