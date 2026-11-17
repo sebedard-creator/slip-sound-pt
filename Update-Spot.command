@@ -23,7 +23,11 @@ exec > >(tee "$build_root/update-spot.log") 2>&1
 printf 'Mise à jour du build existant : %s\n' "$build_root"
 tar -C "$source_root" -cf - src ptsl-local build/beta/package-macos.py build/entitlements.mac.plist \
   | tar -C "$build_root" -xf -
+cp "$source_root/package.json" "$source_root/package-lock.json" "$build_root/"
 cd "$build_root"
+npm ci --ignore-scripts --no-audit --no-fund
+node node_modules/electron/install.js
+cp "$ffmpeg" node_modules/ffmpeg-static/ffmpeg
 npm run typecheck
 npx --no-install vitest run src/main/proToolsCompatibility.test.ts src/main/proToolsTransfer.test.ts src/main/processing.integration.test.ts
 npx --no-install electron-vite build --outDir out-mac-beta

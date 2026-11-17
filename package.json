@@ -39,7 +39,6 @@
     "ffmpeg-static": "^5.3.0",
     "lucide-solid": "^1.48.0",
     "solid-js": "^1.9.14",
-    "three": "^0.185.1",
     "zod": "^4.6.2"
   },
   "devDependencies": {
@@ -48,12 +47,10 @@
     "@electron-toolkit/tsconfig": "^2.0.0",
     "@tailwindcss/vite": "^4.3.2",
     "@types/node": "^22.19.1",
-    "@types/three": "^0.185.1",
     "electron": "39.8.10",
     "electron-builder": "^26.0.12",
     "electron-vite": "^5.0.0",
     "eslint": "^9.39.1",
-    "playwright-core": "^1.63.0",
     "prettier": "^3.7.4",
     "tailwindcss": "^4.3.2",
     "typescript": "^5.9.3",

@@ -29,21 +29,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Cache Bun packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
-          restore-keys: ${{ runner.os }}-bun-
+          cache: npm
 
       # No native runtime modules (node:sqlite is built in), so the
       # electron-builder install-app-deps postinstall has nothing to do.
       - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       # The processing integration tests run the real ffmpeg, and --ignore-scripts
       # skips ffmpeg-static's binary download. Same restore-then-install as the build.
@@ -51,7 +42,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: node_modules/ffmpeg-static/ffmpeg*
-          key: ${{ runner.os }}-ffmpeg-${{ hashFiles('bun.lock') }}
+          key: ${{ runner.os }}-ffmpeg-${{ hashFiles('package-lock.json') }}
 
       - name: Install ffmpeg-static binary
         shell: bash
@@ -61,13 +52,13 @@ jobs:
             || { echo "::error::ffmpeg binary missing"; exit 1; }
 
       - name: Typecheck
-        run: bun run typecheck
+        run: npm run typecheck
 
       - name: Test
-        run: bun run test
+        run: npm test
 
       - name: Compile
-        run: bunx electron-vite build
+        run: npx --no-install electron-vite build
 
   check-version:
     name: Check package.json version
@@ -122,27 +113,17 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      # Defender scanning every file bun and electron-builder write is a large
+      # Defender scanning every file npm and electron-builder write is a large
       # share of Windows build time. Exclude the workspace and tool caches.
       - name: Exclude build paths from Windows Defender
         if: runner.os == 'Windows'
         shell: powershell
         run: |
           Add-MpPreference -ExclusionPath "${{ github.workspace }}"
-          Add-MpPreference -ExclusionPath "$env:USERPROFILE\.bun"
           Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\electron"
           Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\electron-builder"
-
-      - name: Cache Bun packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
-          restore-keys: ${{ runner.os }}-bun-
 
       - name: Cache Electron & electron-builder downloads
         uses: actions/cache@v4
@@ -154,11 +135,11 @@ jobs:
             ~/Library/Caches/electron-builder
             ~/AppData/Local/electron/Cache
             ~/AppData/Local/electron-builder/Cache
-          key: ${{ runner.os }}-electron-${{ hashFiles('bun.lock') }}
+          key: ${{ runner.os }}-electron-${{ hashFiles('package-lock.json') }}
           restore-keys: ${{ runner.os }}-electron-
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       # --ignore-scripts skips ffmpeg-static's binary download. Restore it from
       # cache, then run its installer, which exits early if the binary exists.
@@ -166,7 +147,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: node_modules/ffmpeg-static/ffmpeg*
-          key: ${{ runner.os }}-ffmpeg-${{ hashFiles('bun.lock') }}
+          key: ${{ runner.os }}-ffmpeg-${{ hashFiles('package-lock.json') }}
 
       - name: Install ffmpeg-static binary
         shell: bash
@@ -176,12 +157,12 @@ jobs:
             || { echo "::error::ffmpeg binary missing"; exit 1; }
 
       - name: Build Application
-        run: bunx electron-vite build
+        run: npx --no-install electron-vite build
 
       - name: Package with electron-builder
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: bun run electron-builder ${{ matrix.builder-flags }} --publish never
+        run: npx --no-install electron-builder ${{ matrix.builder-flags }} --publish never
 
       - name: List dist contents
         shell: bash
