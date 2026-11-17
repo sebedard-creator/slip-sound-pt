@@ -2,7 +2,7 @@
 
 A desktop audio-library manager focused on macOS Monterey Intel and Pro Tools workflows.
 
-This repository is a fork of [GuillaumeAZ/codex-audit-technique-slip-sound-projet](https://github.com/GuillaumeAZ/codex-audit-technique-slip-sound-projet), itself a fork of [Stuyk/slip-sound](https://github.com/Stuyk/slip-sound). The sections below distinguish inherited features from this fork's additions.
+This project derives from [GuillaumeAZ/codex-audit-technique-slip-sound-projet](https://github.com/GuillaumeAZ/codex-audit-technique-slip-sound-projet), itself a fork of [Stuyk/slip-sound](https://github.com/Stuyk/slip-sound). It is maintained here as an independent public repository. The sections below distinguish inherited features from this project's additions.
 
 ## Inherited from Slip Sound
 

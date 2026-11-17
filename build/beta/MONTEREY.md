@@ -2,7 +2,7 @@
 
 Cette copie cible macOS **12.7.6**, un processeur **Intel Xeon E5 x64** et
 **Pro Tools Ultimate 2024.3.1**. Les autres anomalies de l'audit restent hors de
-cette étape. Les adaptations sont maintenues dans le fork privé
+cette étape. Les adaptations sont maintenues dans le dépôt public indépendant
 [`sebedard-creator/slip-sound-seb`](https://github.com/sebedard-creator/slip-sound-seb),
 à partir du dépôt d'origine de GuillaumeAZ. La branche
 `compat/macos12-protools2024.3` conserve le travail de compatibilité.
