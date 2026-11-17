@@ -22,10 +22,10 @@ export function IconButton(rawProps: IconButtonProps) {
     <button
       type="button"
       title={props.tooltip}
-      class={`inline-flex items-center justify-center transition-all select-none border rounded-[3px] focus:outline-none focus:ring-1 focus:ring-[#007acc] cursor-pointer ${sizeClasses} ${
+      class={`inline-flex items-center justify-center transition-all select-none border rounded-[var(--ui-radius)] focus:outline-none focus:ring-1 focus:ring-[#aac0d3] cursor-pointer ${sizeClasses} ${
         props.active
-          ? 'bg-[#007acc] text-white border-[#005f9e] shadow-[0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] font-semibold'
-          : 'bg-[#383b40] hover:bg-[#444850] active:bg-[#2c2e33] text-[#f0f3f6] border-[#1c1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)]'
+          ? 'bg-[#475d71] text-white border-[#475d71] shadow-[0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] font-semibold'
+          : 'bg-[#505d6b] hover:bg-[#5c6b7b] active:bg-[#46515d] text-[#eff4f8] border-[#535f6c] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)]'
       } ${rawProps.class || ''}`}
       {...rest}
     >

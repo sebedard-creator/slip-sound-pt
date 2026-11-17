@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, onMount, untrack } from 'solid-js'
+import { createEffect, createSignal, onCleanup, onMount, Show, untrack } from 'solid-js'
 import type { SoundRow } from '../../../preload/index'
 import { Button } from './ui/Button'
 import { IconButton } from './ui/IconButton'
@@ -34,6 +34,9 @@ export default function WaveformPreview(props: {
   row: SoundRow | null
   selectedCount?: number
   onApi?: (api: WaveformApi) => void
+  onDirectSpot?: (region: { start: number; end: number } | null) => void
+  directSpotBusy?: boolean
+  onProToolsRequest?: (region: { start: number; end: number } | null) => void
   onExportRequest?: (region: { start: number; end: number } | null) => void
   onSliceRequest?: (region: { start: number; end: number } | null) => void
   onLoopRequest?: (region: { start: number; end: number } | null) => void
@@ -50,6 +53,23 @@ export default function WaveformPreview(props: {
   const [duration, setDuration] = createSignal(0)
   const [volume, setVolume] = createSignal(1)
   const [muted, setMuted] = createSignal(false)
+
+  const [zoom, setZoom] = createSignal(1)
+  const [viewStart, setViewStart] = createSignal(0)
+  const totalDuration = () => duration() || props.row?.duration || 0
+  const viewLength = () => totalDuration() / zoom()
+  const maxViewStart = () => Math.max(0, totalDuration() - viewLength())
+  const visibleStart = () => Math.min(viewStart(), maxViewStart())
+
+  function changeZoom(next: number): void {
+    const start = visibleStart()
+    const length = viewLength()
+    const playhead = progress()
+    const anchor = playhead >= start && playhead <= start + length ? playhead : start + length / 2
+    const relative = length > 0 ? (anchor - start) / length : 0
+    setZoom(Math.min(16, Math.max(1, next)))
+    setViewStart(Math.max(0, Math.min(maxViewStart(), anchor - relative * viewLength())))
+  }
 
   // Selected playback region, in seconds. Null = whole file.
   const [selStart, setSelStart] = createSignal<number | null>(null)
@@ -130,7 +150,10 @@ export default function WaveformPreview(props: {
     ctx.clearRect(0, 0, width, height)
 
     const p = peaks()
-    const dur = duration() || props.row?.duration || 0
+    const dur = totalDuration()
+    const left = visibleStart()
+    const length = viewLength()
+    const xAt = (time: number) => length > 0 ? ((time - left) / length) * width : 0
     const mid = height / 2
 
     // Baseline axis line
@@ -146,45 +169,52 @@ export default function WaveformPreview(props: {
     const hasSel =
       start !== null && end !== null && dur > 0 && Math.abs(end - start) >= MIN_REGION_SEC
 
-    const accentColor = getComputedStyle(document.documentElement).getPropertyValue('--accent-color').trim() || '#007acc'
+    const accentColor = '#f2bf94'
 
     // Draw selection background
     if (hasSel) {
-      const x1 = (Math.min(start!, end!) / dur) * width
-      const x2 = (Math.max(start!, end!) / dur) * width
-      ctx.fillStyle = 'rgba(0, 122, 204, 0.25)'
+      const x1 = xAt(Math.min(start!, end!))
+      const x2 = xAt(Math.max(start!, end!))
+      ctx.fillStyle = 'rgba(242, 191, 148, 0.15)'
       ctx.fillRect(x1, 0, x2 - x1, height)
     }
 
-    const playedFrac = dur > 0 ? progress() / dur : 0
+    const playhead = progress()
 
     // Draw bars if peaks are computed
-    if (p && dur > 0) {
-      const barWidth = width / p.length
-      for (let i = 0; i < p.length; i++) {
-        const h = Math.max(2, p[i] * (height * 0.85))
-        const x = i * barWidth
-        const barTime = (i / p.length) * dur
+    if (p?.length && dur > 0) {
+      const binDuration = dur / p.length
+      const barWidth = (binDuration / length) * width
+      const first = Math.floor(left / binDuration)
+      const last = Math.min(p.length, Math.ceil((left + length) / binDuration))
+      const stride = Math.max(1, Math.ceil(1 / barWidth))
+      for (let i = first; i < last; i += stride) {
+        const endBin = Math.min(last, i + stride)
+        let peak = p[i]
+        for (let bin = i + 1; bin < endBin; bin++) peak = Math.max(peak, p[bin])
+        const h = Math.max(2, peak * (height * 0.85))
+        const barTime = i * binDuration
+        const x = xAt(barTime)
         const inSel = hasSel && barTime >= Math.min(start!, end!) && barTime <= Math.max(start!, end!)
-        const played = i / p.length <= playedFrac
+        const played = barTime <= playhead
 
         if (played) {
           ctx.fillStyle = accentColor
         } else if (inSel) {
           ctx.fillStyle = accentColor
         } else {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.22)'
+          ctx.fillStyle = '#c4d9eb'
         }
 
-        const w = Math.max(1, barWidth - 1)
+        const w = Math.max(1, (endBin - i) * barWidth - 1)
         ctx.fillRect(x, mid - h / 2, w, h)
       }
     }
 
     // Draw selection borders
     if (hasSel) {
-      const x1 = (Math.min(start!, end!) / dur) * width
-      const x2 = (Math.max(start!, end!) / dur) * width
+      const x1 = xAt(Math.min(start!, end!))
+      const x2 = xAt(Math.max(start!, end!))
       ctx.strokeStyle = accentColor
       ctx.lineWidth = 1.5
       ctx.beginPath()
@@ -196,8 +226,8 @@ export default function WaveformPreview(props: {
     }
 
     // Draw active playhead needle
-    if (dur > 0) {
-      const playheadX = Math.round(playedFrac * width)
+    if (dur > 0 && playhead >= left && playhead <= left + length) {
+      const playheadX = Math.round(xAt(playhead))
       ctx.strokeStyle = '#ffffff'
       ctx.lineWidth = 2
       ctx.beginPath()
@@ -226,6 +256,10 @@ export default function WaveformPreview(props: {
 
   createEffect(() => {
     const row = props.row
+    if (row?.path !== lastLoadedPath) {
+      setZoom(1)
+      setViewStart(0)
+    }
     if (!row) {
       lastLoadedPath = ''
       clearTimeout(loadDebounceTimer)
@@ -355,12 +389,11 @@ export default function WaveformPreview(props: {
   }
 
   function timeFromEvent(e: MouseEvent): number {
-    if (!canvasWrap) return 0
-    const rect = canvasWrap.getBoundingClientRect()
+    if (!canvas) return 0
+    const rect = canvas.getBoundingClientRect()
     if (rect.width <= 0) return 0
     const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
-    const dur = duration() || props.row?.duration || 0
-    return frac * dur
+    return visibleStart() + frac * viewLength()
   }
 
   function onPointerDown(e: MouseEvent): void {
@@ -560,9 +593,9 @@ export default function WaveformPreview(props: {
   const region = (): { start: number; end: number } | null => regionBounds()
 
   return (
-    <div id="waveform-preview-dock" class="bg-[#26282b] border-t border-[#1c1d1f] flex flex-col shrink-0 select-none z-10">
+    <div id="waveform-preview-dock" class="bg-[#39434e] border-t border-[#535f6c] flex flex-col shrink-0 select-none z-10">
       {/* Top Waveform Header Bar */}
-      <div id="waveform-header-bar" class="h-11 min-h-[44px] px-3.5 bg-[#26282b] border-b border-[#1c1d1f] flex items-center justify-between gap-3 shrink-0">
+      <div id="waveform-header-bar" class="min-h-[44px] px-3.5 py-1 bg-[#303943] border-b border-[#535f6c] flex items-center justify-between gap-3 shrink-0">
         <div id="waveform-info-group" class="flex items-center gap-3 min-w-0 flex-1">
           <Button
             id="waveform-play-pause-btn"
@@ -576,16 +609,16 @@ export default function WaveformPreview(props: {
             <span>{playing() ? 'Pause' : 'Play'}</span>
           </Button>
 
-          <FileAudioIcon size={15} class="text-[#007acc] shrink-0" />
-          <span id="waveform-sound-title" class="text-md font-medium text-[#f0f3f6] truncate max-w-[400px]" title={props.row?.path}>
+          <FileAudioIcon size={15} class="text-[#aac0d3] shrink-0" />
+          <span id="waveform-sound-title" class="text-md font-medium text-[#eff4f8] truncate max-w-[400px]" title={props.row?.path}>
             {props.row?.filename ?? 'No sound selected'}
           </span>
 
           {region() && (
-            <span id="waveform-region-chip" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[3px] bg-[#007acc]/15 border border-[#007acc]/30 text-md font-mono text-[#f0f3f6] shrink-0">
+            <span id="waveform-region-chip" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[3px] bg-[#aac0d3]/15 border border-[#aac0d3]/30 text-md font-mono text-[#eff4f8] shrink-0">
               <span
                 id="waveform-region-drag-handle"
-                class="cursor-grab active:cursor-grabbing text-[#007acc] hover:text-white transition-colors flex items-center"
+                class="cursor-grab active:cursor-grabbing text-[#aac0d3] hover:text-white transition-colors flex items-center"
                 draggable={!rendering() && !!render()}
                 onDragStart={onRegionDragStart}
                 title={
@@ -604,7 +637,7 @@ export default function WaveformPreview(props: {
               <button
                 id="waveform-region-clear-btn"
                 type="button"
-                class="w-4 h-4 flex items-center justify-center rounded text-[#8b949e] hover:text-white transition-colors cursor-pointer"
+                class="w-4 h-4 flex items-center justify-center rounded text-[#c1cbd5] hover:text-white transition-colors cursor-pointer"
                 title="Clear region selection"
                 onClick={() => {
                   setSelStart(null)
@@ -620,7 +653,7 @@ export default function WaveformPreview(props: {
         </div>
 
         {/* Volume control slammed to the right on the same line as the play button */}
-        <div id="waveform-volume-control" class="flex items-center gap-2.5 px-3 h-8 min-h-[32px] rounded-[3px] bg-[#1e2022] border border-[#1c1d1f] shrink-0" title="Volume — Double-click slider to reset to 100%">
+        <div id="waveform-volume-control" class="flex items-center gap-2.5 px-3 h-8 min-h-[32px] rounded-[3px] bg-[#333d48] border border-[#535f6c] shrink-0" title="Volume — Double-click slider to reset to 100%">
           <IconButton
             id="waveform-mute-btn"
             size="xs"
@@ -638,39 +671,82 @@ export default function WaveformPreview(props: {
             value={muted() ? 0 : volume()}
             onInput={(e) => updateVolume(parseFloat(e.currentTarget.value))}
             onDblClick={() => updateVolume(1)}
-            class="w-36 md:w-44 accent-[#007acc] h-2 cursor-pointer"
+            class="w-36 md:w-44 accent-[#aac0d3] h-2 cursor-pointer"
           />
-          <span id="waveform-volume-readout" class="font-mono text-md text-[#8b949e] tabular-nums w-12 text-right select-none">
+          <span id="waveform-volume-readout" class="font-mono text-md text-[#c1cbd5] tabular-nums w-12 text-right select-none">
             {muted() ? '0%' : `${Math.round(volume() * 100)}%`}
           </span>
         </div>
       </div>
 
       {/* Waveform Canvas Area - Extra breathing room & height */}
-      <div id="waveform-canvas-container" class="relative w-full h-32 bg-[#1e2022] cursor-crosshair overflow-hidden px-2 py-1.5" ref={canvasWrap} onMouseDown={onPointerDown}>
+      <div id="waveform-canvas-container" class="studio-waveform relative w-full h-60 cursor-crosshair overflow-hidden px-2 py-1.5" ref={canvasWrap} onMouseDown={onPointerDown}>
         <canvas id="waveform-canvas" ref={canvas} class="w-full h-full block" />
         {loadError() && !loading() && (
-          <div id="waveform-error-overlay" class="absolute inset-0 flex items-center justify-center px-6 text-center text-md text-red-300 bg-[#1e2022]/80">
+          <div id="waveform-error-overlay" class="absolute inset-0 flex items-center justify-center px-6 text-center text-md text-red-300 bg-[#333d48]/80">
             Couldn't read this file: {loadError()}
           </div>
         )}
         {loading() && (
-          <div id="waveform-loading-overlay" class="absolute inset-0 flex items-center justify-center gap-2 bg-[#1e2022]/80 backdrop-blur-xs text-md text-[#8b949e]">
-            <RefreshCwIcon size={16} class="animate-spin text-[#007acc]" />
+          <div id="waveform-loading-overlay" class="absolute inset-0 flex items-center justify-center gap-2 bg-[#333d48]/80 backdrop-blur-xs text-md text-[#c1cbd5]">
+            <RefreshCwIcon size={16} class="animate-spin text-[#aac0d3]" />
             <span>Generating waveform…</span>
           </div>
         )}
       </div>
 
+      <Show when={props.row}>
+        <div class="flex items-center gap-2 px-3 py-1 bg-[#303943]" aria-label="Waveform zoom" onKeyDown={event => event.stopPropagation()}>
+          <Button size="sm" aria-label="Zoom out waveform" disabled={zoom() <= 1}
+            onClick={() => changeZoom(zoom() / 2)}>−</Button>
+          <Button size="sm" aria-label="Zoom in waveform" disabled={!peaks()?.length || zoom() >= 16}
+            onClick={() => changeZoom(zoom() * 2)}>+</Button>
+          <Button size="sm" aria-label="Show full waveform" disabled={zoom() <= 1}
+            onClick={() => changeZoom(1)}>{zoom() === 1 ? 'Full' : `${zoom()}× · Reset`}</Button>
+          <Show when={zoom() > 1}>
+            <input class="min-w-0 flex-1 accent-[#f2bf94]" type="range" aria-label="Scroll waveform"
+              min={0} max={maxViewStart()} step="any" value={visibleStart()}
+              onInput={e => setViewStart(Number(e.currentTarget.value))} />
+          </Show>
+        </div>
+      </Show>
+
       {/* Playback / Export Sub-Toolbar */}
-      <div id="waveform-footer-toolbar" class="h-11 min-h-[44px] px-3.5 bg-[#26282b] border-t border-[#1c1d1f] flex items-center justify-between gap-3 shrink-0">
-        <div id="waveform-time-readout" class="font-mono text-md text-[#8b949e] tabular-nums flex items-center gap-1">
-          <span class="text-[#007acc] font-medium">{formatTime(progress())}</span>
-          <span class="text-[#8b949e]/40 mx-0.5">/</span>
+      <div id="waveform-footer-toolbar" class="min-h-[44px] px-3.5 py-1 bg-[#39434e] border-t border-[#535f6c] flex items-center justify-between gap-3 shrink-0">
+        <div id="waveform-time-readout" class="font-mono text-md text-[#c1cbd5] tabular-nums flex items-center gap-1">
+          <span class="text-[#aac0d3] font-medium">{formatTime(progress())}</span>
+          <span class="text-[#c1cbd5]/40 mx-0.5">/</span>
           <span>{formatTime(duration())}</span>
         </div>
 
-        <div id="waveform-footer-actions" class="flex items-center gap-2">
+        <div id="waveform-footer-actions" class="flex flex-wrap justify-end items-center gap-2">
+        <Show when={props.onDirectSpot}>
+          <Button
+            id="waveform-prepare-spot-btn"
+            variant="primary"
+            size="sm"
+            disabled={!props.row || props.directSpotBusy || (props.selectedCount ?? 0) > 1}
+            title={regionBounds() ? 'Place the selected region in Pro Tools' : 'Place the whole file in Pro Tools'}
+            onClick={() => {
+              audioEl?.pause()
+              props.onDirectSpot?.(regionBounds())
+            }}
+          >
+            {props.directSpotBusy ? 'Spotting…' : 'Prepare & Spot'}
+          </Button>
+        </Show>
+        <Button
+          id="waveform-protools-btn"
+          variant="default"
+          size="sm"
+          disabled={!props.row || props.directSpotBusy}
+          onClick={() => {
+            audioEl?.pause()
+            props.onProToolsRequest?.(regionBounds())
+          }}
+        >
+          Pro Tools…
+        </Button>
         <Button
           id="waveform-effects-btn"
           variant="default"

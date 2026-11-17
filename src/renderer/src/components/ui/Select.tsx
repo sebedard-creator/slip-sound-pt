@@ -24,7 +24,7 @@ export function Select(rawProps: SelectProps) {
 
   return (
     <div
-      class={`relative inline-flex items-center h-8 min-h-[32px] bg-[#1e2022] border border-[#1c1d1f] hover:border-[#383b40] focus-within:border-[#007acc] focus-within:ring-1 focus-within:ring-[#007acc] text-[#f0f3f6] text-md transition-colors rounded-[3px] shadow-[inset_0_1px_2px_rgba(0,0,0,0.3)] ${
+      class={`relative inline-flex items-center h-8 min-h-[32px] bg-[#333d48] border border-[#535f6c] hover:border-[#505d6b] focus-within:border-[#aac0d3] focus-within:ring-1 focus-within:ring-[#aac0d3] text-[#eff4f8] text-md transition-colors rounded-[var(--ui-radius)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.3)] ${
         props.disabled ? 'opacity-40 pointer-events-none' : ''
       } ${props.class || ''}`}
     >
@@ -33,15 +33,15 @@ export function Select(rawProps: SelectProps) {
         value={props.value}
         onChange={(e) => props.onChange?.(e.currentTarget.value)}
         disabled={props.disabled}
-        class="w-full h-full bg-transparent appearance-none pl-3 pr-8 text-md text-[#f0f3f6] focus:outline-none cursor-pointer"
+        class="w-full h-full bg-transparent appearance-none pl-3 pr-8 text-md text-[#eff4f8] focus:outline-none cursor-pointer"
       >
         {normalizedOptions().map((opt) => (
-          <option value={opt.value} class="bg-[#26282b] text-[#f0f3f6]">
+          <option value={opt.value} class="bg-[#39434e] text-[#eff4f8]">
             {opt.label}
           </option>
         ))}
       </select>
-      <span class="absolute right-2 pointer-events-none text-[#8b949e]">
+      <span class="absolute right-2 pointer-events-none text-[#c1cbd5]">
         <ChevronDown size={13} />
       </span>
     </div>

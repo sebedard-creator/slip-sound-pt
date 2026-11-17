@@ -1,5 +1,6 @@
 import { spawn } from 'child_process'
-import { statSync } from 'fs'
+import { existsSync, statSync } from 'fs'
+import { join } from 'path'
 import ffmpegPath from 'ffmpeg-static'
 import { readAudioMeta } from './audioMeta'
 import {
@@ -76,6 +77,10 @@ function buildArgs(params: ExportParams, filters: string[]): string[] {
 }
 
 export function getFfmpegPath(): string | null {
+  if (process.resourcesPath) {
+    const bundled = join(process.resourcesPath, 'ffmpeg')
+    if (existsSync(bundled)) return bundled
+  }
   if (!ffmpegPath) return null
   return ffmpegPath.replace('app.asar', 'app.asar.unpacked')
 }
@@ -131,9 +136,11 @@ interface ResolvedChain {
   gain: GainDecision | null
 }
 
+type ProcessingInput = Pick<ExportParams, 'sourcePath' | 'start' | 'end' | 'processing'>
+
 const measurements = new Map<string, LoudnessMeasurement>()
 
-function measurementKey(params: ExportParams, settings: ProcessingSettings): string {
+function measurementKey(params: ProcessingInput, settings: ProcessingSettings): string {
   let stamp = ''
   try {
     const st = statSync(params.sourcePath)
@@ -146,13 +153,13 @@ function measurementKey(params: ExportParams, settings: ProcessingSettings): str
 
 // Measures integrated loudness and peaks of the source after the pre-gain chain.
 export async function measureLoudness(
-  params: Pick<ExportParams, 'sourcePath' | 'start' | 'end' | 'processing'>
+  params: ProcessingInput
 ): Promise<LoudnessMeasurement> {
   const settings = normalizeSettings({ ...(params.processing ?? {}), enabled: true })
-  const key = measurementKey(params as ExportParams, settings)
+  const key = measurementKey(params, settings)
   const cached = measurements.get(key)
   if (cached) return cached
-  const pre = await preGainFilters(params as ExportParams, settings)
+  const pre = await preGainFilters(params, settings)
   const stderr = await runFfmpeg([
     '-hide_banner',
     '-nostats',
@@ -169,7 +176,7 @@ export async function measureLoudness(
   return m
 }
 
-async function preGainFilters(params: ExportParams, settings: ProcessingSettings): Promise<string[]> {
+async function preGainFilters(params: ProcessingInput, settings: ProcessingSettings): Promise<string[]> {
   const meta = readAudioMeta(params.sourcePath)
   const caps = await getCapabilities()
   const start = params.start ?? 0
@@ -182,7 +189,7 @@ async function preGainFilters(params: ExportParams, settings: ProcessingSettings
   })
 }
 
-async function resolveChain(params: ExportParams): Promise<ResolvedChain> {
+export async function resolveChain(params: ProcessingInput): Promise<ResolvedChain> {
   const settings = params.processing
   if (!settings || isIdentity(settings)) return { filters: [], measurement: null, gain: null }
   const filters = await preGainFilters(params, settings)

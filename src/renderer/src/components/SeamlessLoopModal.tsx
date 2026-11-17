@@ -703,7 +703,7 @@ function LoopEditor(props: {
 
   const ready = (): boolean => !loading() && !loadError()
   const timeInputClass =
-    'h-7 w-28 px-2 bg-[#1e2022] border border-[#1c1d1f] focus:border-[#007acc] rounded-[3px] font-mono text-md tabular-nums text-[#f0f3f6] focus:outline-none'
+    'h-7 w-28 px-2 bg-[#333d48] border border-[#535f6c] focus:border-[#aac0d3] rounded-[3px] font-mono text-md tabular-nums text-[#eff4f8] focus:outline-none'
 
   return (
     <div id="loop-editor" class="flex flex-col min-h-0 select-none">
@@ -738,7 +738,7 @@ function LoopEditor(props: {
         >
           <Kbd>B</Kbd>
         </span>
-        <div class="flex items-center gap-1.5 px-2 h-8 rounded-[3px] bg-[#1e2022] border border-[#1c1d1f]">
+        <div class="flex items-center gap-1.5 px-2 h-8 rounded-[3px] bg-[#333d48] border border-[#535f6c]">
           <IconButton
             size="xs"
             class="border-0! bg-transparent! shadow-none!"
@@ -758,7 +758,7 @@ function LoopEditor(props: {
               setVolume(parseFloat(e.currentTarget.value))
               if (muted()) setMuted(false)
             }}
-            class="w-24 accent-[#007acc] h-2 cursor-pointer"
+            class="w-24 accent-[#aac0d3] h-2 cursor-pointer"
           />
         </div>
         <span id="loop-time" class="font-mono text-md tabular-nums text-[var(--text-muted)] px-2">
@@ -812,15 +812,15 @@ function LoopEditor(props: {
         <div
           id="loop-source-container"
           ref={srcWrap}
-          class="relative w-full h-52 bg-[#1e2022] border border-[#1c1d1f] rounded-[3px] overflow-hidden"
+          class="relative w-full h-52 bg-[#333d48] border border-[#535f6c] rounded-[3px] overflow-hidden"
           style={{ cursor: hoverCursor() }}
           onMouseDown={onMouseDown}
           onMouseMove={onHover}
         >
           <canvas ref={srcCanvas} class="w-full h-full block" />
           <Show when={loading()}>
-            <div class="absolute inset-0 flex items-center justify-center gap-2 bg-[#1e2022]/80 text-md text-[#8b949e]">
-              <RefreshCw size={16} class="animate-spin text-[#007acc]" />
+            <div class="absolute inset-0 flex items-center justify-center gap-2 bg-[#333d48]/80 text-md text-[#c1cbd5]">
+              <RefreshCw size={16} class="animate-spin text-[#aac0d3]" />
               <span>Decoding audio…</span>
             </div>
           </Show>
@@ -847,7 +847,7 @@ function LoopEditor(props: {
             step="1"
             value={Math.round(effectiveXf() * 1000)}
             onInput={(e) => setCrossfade(parseInt(e.currentTarget.value, 10) / 1000)}
-            class="flex-1 accent-[#007acc] h-2 cursor-pointer"
+            class="flex-1 accent-[#aac0d3] h-2 cursor-pointer"
           />
           <span class="font-mono tabular-nums whitespace-nowrap w-36 text-right text-[var(--text-main)]">
             {(effectiveXf() * 1000).toFixed(0)} ms ·{' '}
@@ -876,7 +876,7 @@ function LoopEditor(props: {
         <div
           id="loop-result-container"
           ref={outWrap}
-          class="relative w-full h-36 bg-[#1e2022] border border-[#1c1d1f] rounded-[3px] overflow-hidden"
+          class="relative w-full h-36 bg-[#333d48] border border-[#535f6c] rounded-[3px] overflow-hidden"
         >
           <canvas ref={outCanvas} class="w-full h-full block" />
         </div>
@@ -899,7 +899,7 @@ function LoopEditor(props: {
           value={name()}
           onInput={(e) => setName(e.currentTarget.value)}
           placeholder={`${stem}_loop`}
-          class="h-8 w-72 px-2.5 bg-[#1e2022] border border-[#1c1d1f] focus:border-[#007acc] rounded-[3px] font-mono text-md text-[#f0f3f6] placeholder:text-[#8b949e]/60 focus:outline-none"
+          class="h-8 w-72 px-2.5 bg-[#333d48] border border-[#535f6c] focus:border-[#aac0d3] rounded-[3px] font-mono text-md text-[#eff4f8] placeholder:text-[#c1cbd5]/60 focus:outline-none"
         />
         <Show when={props.onEffects}>
           <Button

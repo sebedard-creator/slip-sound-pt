@@ -5,6 +5,20 @@ export type SpeedMode = 'varispeed' | 'stretch'
 export type FadeCurve = 'linear' | 'exp' | 'log' | 'scurve'
 export type GainMode = 'gain' | 'peak' | 'lufs'
 
+export type EqFilter = 'highpass' | 'lowpass'
+
+export interface EqBand {
+  filter?: EqFilter
+  frequency: number
+  gainDb: number
+  q: number
+}
+
+export const eqBandActive = (band: EqBand): boolean => !!band.filter || band.gainDb !== 0
+
+// Web Audio uses dB for the Q of its low-pass and high-pass filters.
+export const eqWebAudioQ = (band: EqBand): number => band.filter ? 20 * Math.log10(band.q) : band.q
+
 export interface ProcessingSettings {
   // Master switch; false means "no processing" regardless of the other fields.
   enabled: boolean
@@ -15,6 +29,7 @@ export interface ProcessingSettings {
   // Semitones, -24..+24, duration preserved.
   pitch: number
   mono: boolean
+  eq: EqBand[]
   // Seconds.
   fadeIn: number
   fadeOut: number
@@ -45,6 +60,7 @@ export const DEFAULT_PROCESSING: ProcessingSettings = {
   speedMode: 'varispeed',
   pitch: 0,
   mono: false,
+  eq: [120, 1000, 6500].map(frequency => ({ frequency, gainDb: 0, q: 1 })),
   fadeIn: 0,
   fadeOut: 0,
   fadeCurve: 'linear',
@@ -62,7 +78,10 @@ export const LIMITS = {
   gainDb: { min: -24, max: 24 },
   peakDb: { min: -24, max: 0 },
   lufs: { min: -36, max: -8 },
-  truePeakDb: { min: -9, max: 0 }
+  truePeakDb: { min: -9, max: 0 },
+  eqFrequency: { min: 20, max: 20000 },
+  eqGain: { min: -18, max: 18 },
+  eqQ: { min: 0.1, max: 18 }
 } as const
 
 const clamp = (v: number, lo: number, hi: number): number =>
@@ -79,6 +98,16 @@ export function normalizeSettings(s: Partial<ProcessingSettings>): ProcessingSet
     speedMode: m.speedMode === 'stretch' ? 'stretch' : 'varispeed',
     pitch: round(clamp(m.pitch, LIMITS.pitch.min, LIMITS.pitch.max), 0.01),
     mono: !!m.mono,
+    eq: DEFAULT_PROCESSING.eq.map((fallback, index) => {
+      const band = Array.isArray(m.eq) ? m.eq[index] : undefined
+      return {
+        filter: index === 0 && band?.filter === 'highpass' ? 'highpass'
+          : index === 2 && band?.filter === 'lowpass' ? 'lowpass' : undefined,
+        frequency: Math.round(clamp(band?.frequency ?? fallback.frequency, LIMITS.eqFrequency.min, LIMITS.eqFrequency.max)),
+        gainDb: round(clamp(band?.gainDb ?? fallback.gainDb, LIMITS.eqGain.min, LIMITS.eqGain.max), 0.1),
+        q: round(clamp(band?.q ?? fallback.q, LIMITS.eqQ.min, LIMITS.eqQ.max), 0.01)
+      }
+    }),
     fadeIn: round(clamp(m.fadeIn, LIMITS.fade.min, LIMITS.fade.max), 0.001),
     fadeOut: round(clamp(m.fadeOut, LIMITS.fade.min, LIMITS.fade.max), 0.001),
     fadeCurve: (['linear', 'exp', 'log', 'scurve'] as const).includes(m.fadeCurve)
@@ -101,6 +130,7 @@ export function isIdentity(s: ProcessingSettings | null | undefined): boolean {
     n.speed === 1 &&
     n.pitch === 0 &&
     !n.mono &&
+    !n.eq.some(eqBandActive) &&
     n.fadeIn === 0 &&
     n.fadeOut === 0 &&
     n.gainMode === 'gain' &&
@@ -131,6 +161,10 @@ export function canonicalSettings(s: ProcessingSettings): string {
     n.gainMode === 'peak' ? n.peakDb : '-',
     n.gainMode === 'lufs' ? `${n.lufs}/${n.truePeakDb}` : '-'
   ]
+  for (const band of n.eq) {
+    if (band.filter) parts.push(`${band.filter}:${band.frequency}/${band.q}`)
+    else if (band.gainDb !== 0) parts.push(`eq:${band.frequency}/${band.gainDb}/${band.q}`)
+  }
   return parts.join('|')
 }
 
@@ -150,6 +184,7 @@ export function summarize(s: ProcessingSettings): string[] {
   const tags: string[] = []
   if (n.reverse) tags.push('rev')
   if (n.mono) tags.push('mono')
+  if (n.eq.some(eqBandActive)) tags.push('eq')
   if (n.speed !== 1) tags.push(`${n.speedMode === 'stretch' ? 'str' : 'x'}${fmt(n.speed)}`)
   if (n.pitch !== 0) tags.push(`p${n.pitch > 0 ? '+' : ''}${fmt(n.pitch)}`)
   if (n.fadeIn > 0) tags.push(`fi${Math.round(n.fadeIn * 1000)}`)
@@ -170,6 +205,7 @@ export function describeEffects(s: ProcessingSettings): string[] {
   const out: string[] = []
   if (n.reverse) out.push('Reversed')
   if (n.mono) out.push('Mono')
+  if (n.eq.some(eqBandActive)) out.push('Parametric EQ')
   if (n.speed !== 1)
     out.push(`Speed ${fmt(n.speed)}×${n.speedMode === 'stretch' ? ' (pitch kept)' : ''}`)
   if (n.pitch !== 0) out.push(`Pitch ${sign(n.pitch, 2)} semitones`)
@@ -307,6 +343,14 @@ export function buildPreGainFilters(s: ProcessingSettings, ctx: ChainContext): s
     filters.splice(lastRb + 1, 0, `atrim=end=${fmt(out, 6)}`)
     filters.splice(firstRb, 0, 'apad=pad_dur=1')
   }
+  for (const band of n.eq) {
+    if (!eqBandActive(band) || (sr && band.frequency >= sr / 2)) continue
+    if (band.filter) {
+      filters.push(`${band.filter}=f=${band.frequency}:t=q:w=${band.q}:p=2:r=f64`)
+    } else {
+      filters.push(`equalizer=f=${band.frequency}:t=q:w=${band.q}:g=${band.gainDb}:r=f64`)
+    }
+  }
   const curve = FADE_CURVES[n.fadeCurve]
   const fadeIn = known ? Math.min(n.fadeIn, out / 2) : n.fadeIn
   const fadeOut = known ? Math.min(n.fadeOut, out / 2) : n.fadeOut
@@ -420,5 +464,5 @@ export const BUILTIN_PRESETS: ProcessingPreset[] = [
 export function matchesPreset(s: ProcessingSettings, p: ProcessingPreset): boolean {
   const a = normalizeSettings({ ...s, enabled: true })
   const b = normalizeSettings({ ...p.settings, enabled: true })
-  return (Object.keys(b) as Array<keyof ProcessingSettings>).every((k) => a[k] === b[k])
+  return JSON.stringify(a) === JSON.stringify(b)
 }

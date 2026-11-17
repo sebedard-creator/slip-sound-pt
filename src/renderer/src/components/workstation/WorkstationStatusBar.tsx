@@ -26,27 +26,27 @@ export interface WorkstationStatusBarProps {
 
 export function WorkstationStatusBar(props: WorkstationStatusBarProps) {
   return (
-    <footer id="workstation-status-bar" class="h-8 min-h-[32px] bg-[#26282b] border-t border-[#1c1d1f] px-3 flex items-center justify-between text-md text-[#8b949e] select-none shrink-0">
+    <footer id="workstation-status-bar" class="h-8 min-h-[32px] bg-[#39434e] border-t border-[#535f6c] px-3 flex items-center justify-between text-md text-[#c1cbd5] select-none shrink-0">
       {/* Left Section: Library and Count Info */}
       <div id="status-bar-left-section" class="flex items-center gap-3">
         <Show
           when={props.folder}
           fallback={
-            <div id="status-bar-ready-indicator" class="flex items-center gap-1.5 text-md text-[#8b949e]">
+            <div id="status-bar-ready-indicator" class="flex items-center gap-1.5 text-md text-[#c1cbd5]">
               <DatabaseIcon size={12} />
               <span>Ready</span>
             </div>
           }
         >
-          <div id="status-bar-folder-label" class="flex items-center gap-1.5 text-md text-[#f0f3f6] font-medium" title={props.folder!.folder}>
-            <DatabaseIcon size={12} class="text-[#007acc]" />
+          <div id="status-bar-folder-label" class="flex items-center gap-1.5 text-md text-[#eff4f8] font-medium" title={props.folder!.folder}>
+            <DatabaseIcon size={12} class="text-[#aac0d3]" />
             <span class="max-w-[200px] truncate">
               {props.folder!.folder.split(/[/\\]/).pop() || props.folder!.folder}
             </span>
           </div>
 
           {/* The search box shows how many match; this is the library's size. */}
-          <div id="status-bar-total-sounds" class="text-md text-[#8b949e] tabular-nums">
+          <div id="status-bar-total-sounds" class="text-md text-[#c1cbd5] tabular-nums">
             <span>{props.folder!.count.toLocaleString()} sounds</span>
           </div>
 
@@ -73,13 +73,13 @@ export function WorkstationStatusBar(props: WorkstationStatusBarProps) {
           type="button"
           class="h-7 min-h-[28px] px-2.5 rounded-[3px] border text-md flex items-center gap-1.5 font-medium transition-colors cursor-pointer"
           classList={{
-            'bg-[#007acc]/15 border-[#007acc]/40 text-[#f0f3f6]': props.infiniteScroll,
-            'bg-[#1e2022] border-[#1c1d1f] text-[#8b949e] hover:text-[#f0f3f6] hover:bg-[#32353a]': !props.infiniteScroll,
+            'bg-[#aac0d3]/15 border-[#aac0d3]/40 text-[#eff4f8]': props.infiniteScroll,
+            'bg-[#333d48] border-[#535f6c] text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-[#4a5562]': !props.infiniteScroll,
           }}
           onClick={props.onToggleInfiniteScroll}
           title={`Toggle Infinite Scroll. Currently: ${props.infiniteScroll ? 'ON' : 'OFF'}`}
         >
-          <InfinityIcon size={12} class={props.infiniteScroll ? 'text-[#007acc]' : 'text-zinc-500'} />
+          <InfinityIcon size={12} class={props.infiniteScroll ? 'text-[#aac0d3]' : 'text-zinc-500'} />
           <span>Infinite Scroll: {props.infiniteScroll ? 'ON' : 'OFF'}</span>
         </button>
 
@@ -88,18 +88,18 @@ export function WorkstationStatusBar(props: WorkstationStatusBarProps) {
           type="button"
           class="h-7 min-h-[28px] px-2.5 rounded-[3px] border text-md flex items-center gap-1.5 font-medium transition-colors cursor-pointer"
           classList={{
-            'bg-[#007acc]/15 border-[#007acc]/40 text-[#f0f3f6]': props.autoPlay,
-            'bg-[#1e2022] border-[#1c1d1f] text-[#8b949e] hover:text-[#f0f3f6] hover:bg-[#32353a]': !props.autoPlay,
+            'bg-[#aac0d3]/15 border-[#aac0d3]/40 text-[#eff4f8]': props.autoPlay,
+            'bg-[#333d48] border-[#535f6c] text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-[#4a5562]': !props.autoPlay,
           }}
           onClick={props.onToggleAutoPlay}
           title={`Toggle Auto-play on select (Alt+A). Currently: ${props.autoPlay ? 'ON' : 'OFF'}`}
         >
-          <ZapIcon size={12} class={props.autoPlay ? 'text-[#007acc]' : 'text-zinc-500'} />
+          <ZapIcon size={12} class={props.autoPlay ? 'text-[#aac0d3]' : 'text-zinc-500'} />
           <span>Auto-play: {props.autoPlay ? 'ON' : 'OFF'}</span>
         </button>
 
         <Show when={props.selectedRow}>
-          <div id="status-bar-sound-specs" class="text-md font-mono text-[#8b949e] tabular-nums px-1.5">
+          <div id="status-bar-sound-specs" class="text-md font-mono text-[#c1cbd5] tabular-nums px-1.5">
             <span>
               {props.selectedRow!.channels === 1
                 ? 'Mono'
@@ -115,7 +115,7 @@ export function WorkstationStatusBar(props: WorkstationStatusBarProps) {
         <button
           id="status-bar-shortcuts-btn"
           type="button"
-          class="h-7 min-h-[28px] px-2 rounded-[3px] flex items-center gap-1.5 text-md text-[#8b949e] hover:text-[#f0f3f6] hover:bg-white/5 transition-colors cursor-pointer"
+          class="h-7 min-h-[28px] px-2 rounded-[3px] flex items-center gap-1.5 text-md text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-white/5 transition-colors cursor-pointer"
           onClick={props.onOpenHelp}
           title="Open Hotkeys & Quick Guide (?)"
         >

@@ -92,30 +92,30 @@ function loadSavedWidth(): number {
 function getCategoryIcon(category: string): JSX.Element {
   const c = category.toLowerCase()
   if (c.includes('weapon') || c.includes('gun') || c.includes('shot')) {
-    return <ZapIcon size={13} class="shrink-0 text-[#007acc]" />
+    return <ZapIcon size={13} class="shrink-0 text-[#aac0d3]" />
   }
   if (c.includes('explos') || c.includes('impact') || c.includes('hit') || c.includes('crash')) {
-    return <ActivityIcon size={13} class="shrink-0 text-[#007acc]" />
+    return <ActivityIcon size={13} class="shrink-0 text-[#aac0d3]" />
   }
   if (c.includes('foley') || c.includes('cloth') || c.includes('footstep') || c.includes('step')) {
-    return <LayersIcon size={13} class="shrink-0 text-[#007acc]" />
+    return <LayersIcon size={13} class="shrink-0 text-[#aac0d3]" />
   }
   if (c.includes('magic') || c.includes('spell') || c.includes('fantasy')) {
-    return <StarIcon size={13} class="shrink-0 text-[#007acc]" />
+    return <StarIcon size={13} class="shrink-0 text-[#aac0d3]" />
   }
   if (c.includes('ui') || c.includes('button') || c.includes('menu') || c.includes('click')) {
-    return <MousePointerIcon size={13} class="shrink-0 text-[#007acc]" />
+    return <MousePointerIcon size={13} class="shrink-0 text-[#aac0d3]" />
   }
   if (c.includes('electronic') || c.includes('synth') || c.includes('glitch') || c.includes('ambience')) {
-    return <WaveformIcon size={13} class="shrink-0 text-[#007acc]" />
+    return <WaveformIcon size={13} class="shrink-0 text-[#aac0d3]" />
   }
   if (c.includes('mechanic') || c.includes('gear') || c.includes('engine') || c.includes('vehicle')) {
-    return <SlidersIcon size={13} class="shrink-0 text-[#007acc]" />
+    return <SlidersIcon size={13} class="shrink-0 text-[#aac0d3]" />
   }
   if (c.includes('vocal') || c.includes('voice') || c.includes('creature')) {
-    return <Volume2Icon size={13} class="shrink-0 text-[#007acc]" />
+    return <Volume2Icon size={13} class="shrink-0 text-[#aac0d3]" />
   }
-  return <TagIcon size={13} class="shrink-0 text-[#007acc]" />
+  return <TagIcon size={13} class="shrink-0 text-[#aac0d3]" />
 }
 
 export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
@@ -142,7 +142,7 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
 
     const onMouseMove = (moveEvent: MouseEvent): void => {
       if (!isResizing) return
-      const delta = moveEvent.clientX - startX
+      const delta = startX - moveEvent.clientX
       const newWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + delta))
       setWidth(newWidth)
     }
@@ -303,7 +303,7 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
         /* Collapsed Sidebar Rail: Never fully disappears, shows vertically stacked CATEGORIES label */
         <aside
           id="category-sidebar-collapsed"
-          class="flex flex-col items-center justify-between w-8 min-w-[32px] h-full bg-[#26282b] border-r border-[#1c1d1f] select-none shrink-0 py-3 cursor-pointer group hover:bg-[#32353a] transition-colors"
+          class="flex flex-col items-center justify-between w-8 min-w-[32px] h-full bg-[#39434e] border-l border-[#535f6c] select-none shrink-0 py-3 cursor-pointer group hover:bg-[#4a5562] transition-colors"
           onClick={() => {
             if (props.onOpen) props.onOpen()
             else if (props.onToggleOpen) props.onToggleOpen()
@@ -311,17 +311,17 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
           title={`Expand ${folders() ? 'Folders' : 'Categories'} (Ctrl+B)`}
         >
           <div class="flex flex-col items-center gap-2">
-            <div class="w-6 h-6 rounded flex items-center justify-center text-[#007acc] group-hover:text-white transition-colors">
+            <div class="w-6 h-6 rounded flex items-center justify-center text-[#aac0d3] group-hover:text-white transition-colors">
               {folders() ? <FolderIcon size={14} /> : <TagIcon size={14} />}
             </div>
-            <div class="w-3.5 h-px bg-[#1c1d1f] group-hover:bg-[#007acc]/40 transition-colors" />
+            <div class="w-3.5 h-px bg-[#535f6c] group-hover:bg-[#aac0d3]/40 transition-colors" />
           </div>
 
           {/* Vertically stacked CATEGORIES text */}
           <div class="flex-1 flex items-center justify-center my-4 overflow-hidden">
             <span
               id="category-sidebar-vertical-label"
-              class="font-bold text-md tracking-[0.25em] uppercase text-[#8b949e] group-hover:text-[#f0f3f6] transition-colors select-none whitespace-nowrap"
+              class="font-bold text-md tracking-[0.25em] uppercase text-[#c1cbd5] group-hover:text-[#eff4f8] transition-colors select-none whitespace-nowrap"
               style={{
                 'writing-mode': 'vertical-rl',
                 'transform': 'rotate(180deg)'
@@ -331,22 +331,22 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
             </span>
           </div>
 
-          <div class="flex flex-col items-center gap-1.5 text-[#8b949e] group-hover:text-[#007acc] transition-colors">
-            <ChevronRightIcon size={14} />
+          <div class="flex flex-col items-center gap-1.5 text-[#c1cbd5] group-hover:text-[#aac0d3] transition-colors">
+            <ChevronLeftIcon size={14} />
           </div>
         </aside>
       }
     >
       <aside
         id="category-sidebar"
-        class="relative flex flex-col h-full bg-[#26282b] border-r border-[#1c1d1f] select-none shrink-0 overflow-hidden"
+        class="relative flex flex-col h-full bg-[#39434e] border-l border-[#535f6c] select-none shrink-0 overflow-hidden"
         style={{
           width: `${width()}px`,
           'min-width': `${MIN_WIDTH}px`
         }}
       >
       {/* Sidebar Header */}
-      <div id="category-sidebar-header" class="h-11 min-h-[44px] px-3 bg-[#26282b] border-b border-[#1c1d1f] flex items-center justify-between shrink-0">
+      <div id="category-sidebar-header" class="h-11 min-h-[44px] px-3 bg-[#39434e] border-b border-[#535f6c] flex items-center justify-between shrink-0">
         <SegmentedControl
           id="sidebar-mode"
           value={props.mode}
@@ -379,14 +379,14 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
             tooltip="Collapse sidebar (Ctrl+B)"
             onClick={props.onClose}
           >
-            <ChevronLeftIcon size={14} />
+            <ChevronRightIcon size={14} />
           </IconButton>
         </div>
       </div>
 
       {/* Folder tree */}
       <Show when={folders()}>
-        <div id="folder-filter-container" class="px-2.5 py-1.5 border-b border-[#1c1d1f] bg-[#26282b]">
+        <div id="folder-filter-container" class="px-2.5 py-1.5 border-b border-[#535f6c] bg-[#39434e]">
           <SearchInput
             id="folder-filter-input"
             value={folderFilter()}
@@ -398,7 +398,7 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
         <div id="folder-sidebar-list" class="flex-1 overflow-y-auto min-h-0 dcc-scroll py-1.5">
           <Show
             when={props.folderTree}
-            fallback={<div class="p-4 text-center text-md text-[#8b949e]">Reading folders…</div>}
+            fallback={<div class="p-4 text-center text-md text-[#c1cbd5]">Reading folders…</div>}
           >
             {(tree) => (
               <FolderTree
@@ -416,7 +416,7 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
       <Show when={!folders()}>
       {/* Quick Search within Categories */}
       <Show when={categoryGroups().length > 4}>
-        <div id="category-filter-container" class="px-2.5 py-1.5 border-b border-[#1c1d1f] bg-[#26282b]">
+        <div id="category-filter-container" class="px-2.5 py-1.5 border-b border-[#535f6c] bg-[#39434e]">
           <SearchInput
             id="category-filter-input"
             value={filterText()}
@@ -433,15 +433,15 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
           id="category-item-all-sounds"
           class="flex items-center justify-between px-2.5 h-8 min-h-[32px] mx-1.5 rounded-[3px] cursor-pointer text-md transition-colors"
           classList={{
-            'bg-[#007acc] text-white font-medium shadow-xs': isAllSoundsActive(),
-            'text-[#8b949e] hover:text-[#f0f3f6] hover:bg-[#32353a]': !isAllSoundsActive()
+            'bg-[#475d71] text-white font-medium shadow-xs': isAllSoundsActive(),
+            'text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-[#4a5562]': !isAllSoundsActive()
           }}
           onClick={props.onClear}
           title={`Show all ${props.totalSounds} sounds`}
         >
           <div class="flex items-center gap-2 flex-1 min-w-0">
             <div class="w-4 h-4 flex items-center justify-center shrink-0">
-              <LayersIcon size={14} class={isAllSoundsActive() ? 'text-white' : 'text-[#007acc]'} />
+              <LayersIcon size={14} class={isAllSoundsActive() ? 'text-white' : 'text-[#aac0d3]'} />
             </div>
             <span class="truncate flex-1">All Sounds</span>
             <span class="font-mono text-md opacity-75 tabular-nums">{props.totalSounds}</span>
@@ -452,7 +452,7 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
         <For
           each={filteredGroups()}
           fallback={
-            <div id="category-sidebar-empty" class="p-4 text-center text-md text-[#8b949e]">
+            <div id="category-sidebar-empty" class="p-4 text-center text-md text-[#c1cbd5]">
               <span>No categories match "{filterText()}"</span>
             </div>
           }
@@ -469,9 +469,9 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
                   id={`category-item-${catId}`}
                   class="flex items-center gap-1 px-1 h-8 min-h-[32px] rounded-[3px] cursor-pointer text-md transition-colors group"
                   classList={{
-                    'bg-[#007acc] text-white font-medium shadow-xs': isCategoryActive() && !props.selectedSubcategory,
-                    'bg-[#007acc]/15 text-[#f0f3f6]': isCategoryActive() && Boolean(props.selectedSubcategory),
-                    'text-[#8b949e] hover:text-[#f0f3f6] hover:bg-[#32353a]': !isCategoryActive()
+                    'bg-[#475d71] text-white font-medium shadow-xs': isCategoryActive() && !props.selectedSubcategory,
+                    'bg-[#aac0d3]/15 text-[#eff4f8]': isCategoryActive() && Boolean(props.selectedSubcategory),
+                    'text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-[#4a5562]': !isCategoryActive()
                   }}
                   onClick={() => handleCategoryClick(group.category)}
                   onDblClick={(e) => handleCategoryDblClick(group.category, e)}
@@ -512,8 +512,8 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
                             id={`subcategory-item-${catId}-${subId}`}
                             class="flex items-center justify-between px-2 h-7 min-h-[28px] rounded-[3px] cursor-pointer text-md transition-colors"
                             classList={{
-                              'bg-[#007acc] text-white font-medium shadow-xs': isSubActive(),
-                              'text-[#8b949e] hover:text-[#f0f3f6] hover:bg-[#32353a]': !isSubActive()
+                              'bg-[#475d71] text-white font-medium shadow-xs': isSubActive(),
+                              'text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-[#4a5562]': !isSubActive()
                             }}
                             onClick={(e) => {
                               e.stopPropagation()
@@ -547,7 +547,7 @@ export function CategorySidebar(props: CategorySidebarProps): JSX.Element {
       {/* Draggable resize handle */}
       <div
         id="category-sidebar-resize-handle"
-        class="absolute top-0 right-0 w-1 h-full cursor-col-resize hover:bg-[#007acc] transition-colors z-10"
+        class="absolute top-0 left-0 w-1 h-full cursor-col-resize hover:bg-[#aac0d3] transition-colors z-10"
         onMouseDown={onResizeMouseDown}
         title="Drag to resize sidebar"
       />

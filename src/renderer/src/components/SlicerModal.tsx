@@ -605,7 +605,7 @@ function SlicerEditor(props: {
       const v2 = xOf(viewEnd())
       ctx.fillStyle = 'rgba(0,122,204,0.18)'
       ctx.fillRect(v1, 0, v2 - v1, height)
-      ctx.strokeStyle = '#007acc'
+      ctx.strokeStyle = '#aac0d3'
       ctx.strokeRect(v1 + 0.5, 0.5, Math.max(1, v2 - v1 - 1), height - 1)
       ctx.fillStyle = '#ffffff'
       ctx.fillRect(Math.round(xOf(playhead())), 0, 1, height)
@@ -925,7 +925,7 @@ function SlicerEditor(props: {
         >
           <Repeat size={14} />
         </IconButton>
-        <div class="flex items-center gap-1.5 px-2 h-8 rounded-[3px] bg-[#1e2022] border border-[#1c1d1f]">
+        <div class="flex items-center gap-1.5 px-2 h-8 rounded-[3px] bg-[#333d48] border border-[#535f6c]">
           <IconButton
             size="xs"
             class="border-0! bg-transparent! shadow-none!"
@@ -945,7 +945,7 @@ function SlicerEditor(props: {
               setVolume(parseFloat(e.currentTarget.value))
               if (muted()) setMuted(false)
             }}
-            class="w-24 accent-[#007acc] h-2 cursor-pointer"
+            class="w-24 accent-[#aac0d3] h-2 cursor-pointer"
           />
         </div>
         <span id="slicer-time" class="font-mono text-md tabular-nums text-[var(--text-muted)] px-2">
@@ -1013,7 +1013,7 @@ function SlicerEditor(props: {
             step="1"
             value={thresholdDb()}
             onInput={(e) => setThresholdDb(parseInt(e.currentTarget.value, 10))}
-            class="w-24 accent-[#007acc] h-2 cursor-pointer"
+            class="w-24 accent-[#aac0d3] h-2 cursor-pointer"
           />
           <span class="font-mono tabular-nums w-16 whitespace-nowrap text-[var(--text-main)]">
             {thresholdDb()} dB
@@ -1029,7 +1029,7 @@ function SlicerEditor(props: {
             step="10"
             value={minGapMs()}
             onInput={(e) => setMinGapMs(parseInt(e.currentTarget.value, 10))}
-            class="w-20 accent-[#007acc] h-2 cursor-pointer"
+            class="w-20 accent-[#aac0d3] h-2 cursor-pointer"
           />
           <span class="font-mono tabular-nums w-16 whitespace-nowrap text-[var(--text-main)]">
             {minGapMs()} ms
@@ -1052,15 +1052,15 @@ function SlicerEditor(props: {
         <div
           id="slicer-canvas-container"
           ref={canvasWrap}
-          class="relative w-full h-64 bg-[#1e2022] border border-[#1c1d1f] rounded-[3px] overflow-hidden"
+          class="relative w-full h-64 bg-[#333d48] border border-[#535f6c] rounded-[3px] overflow-hidden"
           style={{ cursor: hoverCursor() }}
           onMouseDown={onCanvasMouseDown}
           onMouseMove={onCanvasHover}
         >
           <canvas id="slicer-canvas" ref={canvas} class="w-full h-full block" />
           <Show when={loading()}>
-            <div class="absolute inset-0 flex items-center justify-center gap-2 bg-[#1e2022]/80 text-md text-[#8b949e]">
-              <RefreshCw size={16} class="animate-spin text-[#007acc]" />
+            <div class="absolute inset-0 flex items-center justify-center gap-2 bg-[#333d48]/80 text-md text-[#c1cbd5]">
+              <RefreshCw size={16} class="animate-spin text-[#aac0d3]" />
               <span>Decoding audio…</span>
             </div>
           </Show>
@@ -1073,7 +1073,7 @@ function SlicerEditor(props: {
         <div
           id="slicer-overview"
           ref={overviewWrap}
-          class="relative w-full h-9 bg-[#1a1b1e] border border-[#1c1d1f] rounded-[3px] overflow-hidden cursor-pointer"
+          class="relative w-full h-9 bg-[#1a1b1e] border border-[#535f6c] rounded-[3px] overflow-hidden cursor-pointer"
           onMouseDown={onOverviewMouseDown}
           title="Click or drag to pan"
         >
@@ -1175,7 +1175,7 @@ function SlicerEditor(props: {
               {(s, i) => (
                 <div
                   class={`grid grid-cols-[36px_minmax(200px,1fr)_120px_120px_80px_72px] gap-2 items-center px-3 py-1 border-b border-white/5 last:border-b-0 cursor-pointer ${
-                    s.id === selectedId() ? 'bg-[#007acc]/15' : 'hover:bg-white/5'
+                    s.id === selectedId() ? 'bg-[#aac0d3]/15' : 'hover:bg-white/5'
                   }`}
                   onClick={() => {
                     setSelectedId(s.id)
@@ -1192,21 +1192,21 @@ function SlicerEditor(props: {
                     placeholder={autoSliceName(stem, i(), slices().length)}
                     onChange={(e) => updateSlice(s.id, { name: e.currentTarget.value })}
                     onClick={(e) => e.stopPropagation()}
-                    class="h-7 px-2 bg-[#1e2022] border border-[#1c1d1f] focus:border-[#007acc] rounded-[3px] font-mono text-md text-[#f0f3f6] placeholder:text-[#8b949e]/60 focus:outline-none"
+                    class="h-7 px-2 bg-[#333d48] border border-[#535f6c] focus:border-[#aac0d3] rounded-[3px] font-mono text-md text-[#eff4f8] placeholder:text-[#c1cbd5]/60 focus:outline-none"
                   />
                   <input
                     type="text"
                     value={formatTime(s.start)}
                     onChange={(e) => editBound(s, 'start', e.currentTarget.value, e.currentTarget)}
                     onClick={(e) => e.stopPropagation()}
-                    class="h-7 px-2 bg-[#1e2022] border border-[#1c1d1f] focus:border-[#007acc] rounded-[3px] font-mono text-md tabular-nums text-[#f0f3f6] focus:outline-none"
+                    class="h-7 px-2 bg-[#333d48] border border-[#535f6c] focus:border-[#aac0d3] rounded-[3px] font-mono text-md tabular-nums text-[#eff4f8] focus:outline-none"
                   />
                   <input
                     type="text"
                     value={formatTime(s.end)}
                     onChange={(e) => editBound(s, 'end', e.currentTarget.value, e.currentTarget)}
                     onClick={(e) => e.stopPropagation()}
-                    class="h-7 px-2 bg-[#1e2022] border border-[#1c1d1f] focus:border-[#007acc] rounded-[3px] font-mono text-md tabular-nums text-[#f0f3f6] focus:outline-none"
+                    class="h-7 px-2 bg-[#333d48] border border-[#535f6c] focus:border-[#aac0d3] rounded-[3px] font-mono text-md tabular-nums text-[#eff4f8] focus:outline-none"
                   />
                   <span class="font-mono text-md tabular-nums text-right text-[var(--text-muted)]">
                     {formatTime(s.end - s.start)}

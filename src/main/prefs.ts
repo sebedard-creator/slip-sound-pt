@@ -1,8 +1,10 @@
 import { app } from 'electron'
+import type { ProjectList } from '../shared/projects'
 import { join } from 'path'
 import { readFileSync, writeFileSync, existsSync } from 'fs'
 
 interface Prefs {
+  projects?: ProjectList
   lastExportFolder?: string
   mcpEnabled?: boolean
   autoCategorizationEnabled?: boolean
@@ -26,6 +28,14 @@ function load(): Prefs {
 
 function save(prefs: Prefs): void {
   writeFileSync(storePath(), JSON.stringify(prefs, null, 2))
+}
+
+export function getProjects(): ProjectList {
+  return load().projects ?? { projects: [] }
+}
+
+export function saveProjects(projects: ProjectList): void {
+  save({ ...load(), projects })
 }
 
 export function getLastExportFolder(): string | undefined {

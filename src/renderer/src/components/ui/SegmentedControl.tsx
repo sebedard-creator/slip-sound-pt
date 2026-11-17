@@ -19,7 +19,7 @@ export function SegmentedControl(props: SegmentedControlProps) {
   return (
     <div
       id={props.id}
-      class={`inline-flex items-center h-8 min-h-[32px] bg-[#1e2022] p-0.5 border border-[#1c1d1f] rounded-[3px] gap-0.5 select-none shadow-[inset_0_1px_2px_rgba(0,0,0,0.3)] ${
+      class={`inline-flex items-center h-8 min-h-[32px] bg-[#333d48] p-0.5 border border-[#535f6c] rounded-[3px] gap-0.5 select-none shadow-[inset_0_1px_2px_rgba(0,0,0,0.3)] ${
         props.class || ''
       }`}
     >
@@ -35,8 +35,8 @@ export function SegmentedControl(props: SegmentedControlProps) {
               onClick={() => props.onChange(item.id)}
               class={`h-6 min-h-[24px] flex items-center gap-1.5 font-medium transition-all rounded-[2px] px-3 text-md cursor-pointer ${
                 isActive()
-                  ? 'bg-[#383b40] text-white font-semibold border border-[#1c1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.25)]'
-                  : 'text-[#8b949e] hover:text-[#f0f3f6] hover:bg-white/5 border border-transparent'
+                  ? 'bg-[#505d6b] text-white font-semibold border border-[#535f6c] shadow-[0_1px_2px_rgba(0,0,0,0.25)]'
+                  : 'text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-white/5 border border-transparent'
               }`}
             >
               {Icon && <Icon size={12} />}

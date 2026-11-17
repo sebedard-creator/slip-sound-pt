@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { activateCatalog, catalogView, listCatalogs, reconnectCatalog } from './catalogs'
+import { activateCatalog, catalogOnline, catalogView, listCatalogs, reconnectCatalog } from './catalogs'
 import { countMatchingSounds, searchSounds, setFavorite } from './db'
 import { reindexFolder } from './indexer'
 
@@ -51,6 +51,21 @@ afterEach(async () => {
 })
 
 describe('local professional catalogs', () => {
+  it.skipIf(process.platform !== 'darwin')('recognizes a catalog when macOS rounds its creation time', async () => {
+    const catalog = await activateCatalog(storage, root)
+    try {
+      const [device, inode, birthTime] = catalog.source.identity.split(':')
+      expect(await catalogOnline({
+        ...catalog.source, identity: `${device}:${inode}:${BigInt(birthTime) + 71n}`
+      })).toBe(true)
+      expect(await catalogOnline({
+        ...catalog.source, identity: `${device}:${BigInt(inode) + 1n}:${birthTime}`
+      })).toBe(false)
+    } finally {
+      catalog.db.close()
+    }
+  })
+
   it('reads bounded BWF and iXML metadata, validates UCS, and combines search filters', async () => {
     const file = join(root, 'WOODHndl_fixture.bwf')
     const bytes = wave(xml)

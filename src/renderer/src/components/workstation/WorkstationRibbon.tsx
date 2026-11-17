@@ -46,7 +46,7 @@ export function WorkstationRibbon(props: WorkstationRibbonProps) {
   return (
     <div
       id="workstation-ribbon"
-      class="h-11 min-h-[44px] bg-[#32353a] border-b border-[#1c1d1f] px-3 py-1.5 flex items-center justify-between gap-2.5 shrink-0 select-none text-md"
+      class="h-11 min-h-[44px] bg-[#4a5562] border-b border-[#535f6c] px-3 py-1.5 flex items-center justify-between gap-2.5 shrink-0 select-none text-md"
     >
       {/* Left Section: Context Actions & Search */}
       <div id="ribbon-left-section" class="flex items-center gap-2 flex-1 min-w-0">
@@ -64,11 +64,11 @@ export function WorkstationRibbon(props: WorkstationRibbonProps) {
               </Show>
             </IconButton>
             <Show when={props.selectedCategory}>
-              <span class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#007acc] ring-2 ring-[#32353a]" />
+              <span class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#aac0d3] ring-2 ring-[#4a5562]" />
             </Show>
           </div>
 
-          <div class="h-4 w-px bg-[#1c1d1f] mx-1" />
+          <div class="h-4 w-px bg-[#535f6c] mx-1" />
 
           <div id="ribbon-search-container" class="flex-1 max-w-sm">
             <SearchInput
@@ -85,8 +85,8 @@ export function WorkstationRibbon(props: WorkstationRibbonProps) {
 
           {/* Active Category Filter Chip */}
           <Show when={props.selectedCategory}>
-            <div id="ribbon-active-category-chip" class="inline-flex items-center gap-1.5 h-8 min-h-[32px] px-2.5 rounded-[3px] bg-[#007acc]/20 border border-[#007acc] text-[#f0f3f6] text-md font-mono shrink-0">
-              <TagIcon size={12} class="text-[#007acc]" />
+            <div id="ribbon-active-category-chip" class="inline-flex items-center gap-1.5 h-8 min-h-[32px] px-2.5 rounded-[3px] bg-[#aac0d3]/20 border border-[#aac0d3] text-[#eff4f8] text-md font-mono shrink-0">
+              <TagIcon size={12} class="text-[#aac0d3]" />
               <span class="font-semibold truncate max-w-[120px]">{props.selectedCategory}</span>
               <Show when={props.selectedSubcategory}>
                 <span class="opacity-50">/</span>
@@ -136,27 +136,27 @@ export function WorkstationRibbon(props: WorkstationRibbonProps) {
 
           <div
             id="ribbon-duration-filter"
-            class="flex items-center h-8 min-h-[32px] px-2 rounded-[3px] bg-[#1e2022] border border-[#1c1d1f] text-md text-[#8b949e] gap-1.5 focus-within:border-[#007acc]"
+            class="flex items-center h-8 min-h-[32px] px-2 rounded-[3px] bg-[#333d48] border border-[#535f6c] text-md text-[#c1cbd5] gap-1.5 focus-within:border-[#aac0d3]"
             title="Filter sounds shorter than or equal to max duration"
           >
-            <ClockIcon size={13} class="text-[#8b949e] shrink-0" />
-            <span class="text-md font-medium uppercase tracking-wider text-[#8b949e]">Max</span>
+            <ClockIcon size={13} class="text-[#c1cbd5] shrink-0" />
+            <span class="text-md font-medium uppercase tracking-wider text-[#c1cbd5]">Max</span>
             <input
               id="ribbon-duration-input"
               type="number"
-              class="w-12 bg-transparent text-md text-[#f0f3f6] font-mono focus:outline-none tabular-nums text-right"
+              class="w-12 bg-transparent text-md text-[#eff4f8] font-mono focus:outline-none tabular-nums text-right"
               placeholder="∞"
               min="0"
               step="0.5"
               value={props.maxDuration}
               onInput={(e) => props.onChangeMaxDuration(e.currentTarget.value)}
             />
-            <span class="text-md text-[#8b949e]">s</span>
+            <span class="text-md text-[#c1cbd5]">s</span>
             <Show when={props.maxDuration}>
               <button
                 id="ribbon-clear-duration-btn"
                 type="button"
-                class="w-4 h-4 flex items-center justify-center rounded text-[#8b949e] hover:text-[#f0f3f6] transition-colors cursor-pointer"
+                class="w-4 h-4 flex items-center justify-center rounded text-[#c1cbd5] hover:text-[#eff4f8] transition-colors cursor-pointer"
                 onClick={() => props.onChangeMaxDuration('')}
                 title="Clear duration filter"
               >
@@ -187,7 +187,7 @@ export function WorkstationRibbon(props: WorkstationRibbonProps) {
             <FilterXIcon size={13} />
           </IconButton>
 
-          <div class="h-4 w-px bg-[#1c1d1f] mx-1" />
+          <div class="h-4 w-px bg-[#535f6c] mx-1" />
 
           {/* Autoplay Toggle Control */}
           <button
@@ -196,22 +196,22 @@ export function WorkstationRibbon(props: WorkstationRibbonProps) {
             onClick={props.onToggleAutoPlay}
             class="h-8 min-h-[32px] px-2.5 rounded-[3px] border text-md flex items-center gap-1.5 font-medium transition-colors cursor-pointer select-none"
             classList={{
-              'bg-[#007acc]/20 border-[#007acc] text-[#f0f3f6] shadow-xs': props.autoPlay,
-              'bg-[#26282b] border-[#1c1d1f] text-[#8b949e] hover:text-[#f0f3f6] hover:bg-[#32353a]': !props.autoPlay
+              'bg-[#aac0d3]/20 border-[#aac0d3] text-[#eff4f8] shadow-xs': props.autoPlay,
+              'bg-[#39434e] border-[#535f6c] text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-[#4a5562]': !props.autoPlay
             }}
             title="Toggle auto-play when selecting a sound (Alt+A)"
           >
             <ZapIcon
               size={13}
-              class={props.autoPlay ? 'text-[#007acc]' : 'text-[#8b949e]'}
+              class={props.autoPlay ? 'text-[#aac0d3]' : 'text-[#c1cbd5]'}
             />
             <span class="text-md">Auto-Play</span>
             <span
               id="ribbon-autoplay-indicator"
               class="px-1.5 py-0.2 rounded text-[11px] font-bold uppercase tracking-wider ml-0.5"
               classList={{
-                'bg-[#007acc] text-white': props.autoPlay,
-                'bg-[#1c1d1f] text-[#8b949e]': !props.autoPlay
+                'bg-[#475d71] text-white': props.autoPlay,
+                'bg-[#535f6c] text-[#c1cbd5]': !props.autoPlay
               }}
             >
               {props.autoPlay ? 'ON' : 'OFF'}

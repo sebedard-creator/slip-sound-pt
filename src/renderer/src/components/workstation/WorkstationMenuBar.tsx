@@ -12,7 +12,7 @@ import {
   FilterX,
   Star,
   Check,
-  PanelLeft,
+  PanelRight,
   Infinity as InfinityIcon,
   Zap,
   Clock,
@@ -21,7 +21,6 @@ import {
   Scissors,
   Repeat,
 } from 'lucide-solid';
-import { SearchInput } from '../ui/SearchInput';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { IconButton } from '../ui/IconButton';
 import { Button } from '../ui/Button';
@@ -37,11 +36,6 @@ export interface WorkstationMenuBarProps {
   favoritesOnly: boolean;
   channels: string;
   reindexing: boolean;
-  query: string;
-  onInputQuery: (query: string) => void;
-  matchingCount: number;
-  countPending: boolean;
-  resultsCount: number;
   selectedCategory: string;
   selectedSubcategory: string;
   onClearCategory: () => void;
@@ -51,9 +45,10 @@ export interface WorkstationMenuBarProps {
   maxDuration: string;
   onChangeMaxDuration: (duration: string) => void;
   hasActiveFilters: boolean;
-  searchInputRef?: (el: HTMLInputElement) => void;
   onOpenFolder: () => void;
   onReindex: () => void;
+  onPrepareWaveforms: () => void;
+  canPrepareWaveforms: boolean;
   onCloseFolder: () => void;
   onOpenExport: () => void;
   onOpenSlicer: () => void;
@@ -107,7 +102,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
     <nav
       id="workstation-menubar"
       ref={navRef}
-      class="h-11 min-h-[44px] bg-[#26282b] border-b border-[#1c1d1f] flex items-center px-3 gap-2 select-none text-md font-sans shrink-0 z-30"
+      class="h-11 min-h-[44px] bg-[#39434e] border-b border-[#535f6c] flex items-center px-3 gap-2 select-none text-md font-sans shrink-0 z-30"
     >
       {/* Menus Row */}
       <div id="menubar-items-group" class="flex items-center gap-1 shrink-0">
@@ -118,8 +113,8 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             type="button"
             class={`h-7 min-h-[28px] px-2.5 rounded-[3px] text-md flex items-center font-medium transition-colors cursor-pointer ${
               activeMenu() === 'file'
-                ? 'bg-[#007acc] text-white font-semibold'
-                : 'text-[#f0f3f6] hover:bg-white/10'
+                ? 'bg-[#475d71] text-white font-semibold'
+                : 'text-[#eff4f8] hover:bg-white/10'
             }`}
             onClick={() => setActiveMenu(activeMenu() === 'file' ? null : 'file')}
             onMouseEnter={() => handleMenuHover('file')}
@@ -127,11 +122,11 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             File
           </button>
           <Show when={activeMenu() === 'file'}>
-            <div id="menu-dropdown-file" class="absolute left-0 top-full mt-1 w-72 bg-[#32353a] border border-[#1c1d1f] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans">
+            <div id="menu-dropdown-file" class="absolute left-0 top-full mt-1 w-72 bg-[#4a5562] border border-[#535f6c] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans">
               <button
                 id="menu-item-open-folder"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(props.onOpenFolder)}
               >
                 <div class="flex items-center gap-2">
@@ -145,7 +140,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 id="menu-item-reindex"
                 type="button"
                 disabled={!props.hasFolder || props.reindexing}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onReindex)}
               >
                 <div class="flex items-center gap-2">
@@ -154,11 +149,18 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 </div>
               </button>
 
+              <button id="menu-item-prepare-waveforms" type="button"
+                class="px-3 py-1.5 flex items-center gap-2 text-left hover:bg-[#aac0d3] hover:text-[#212a33] disabled:opacity-50 disabled:pointer-events-none"
+                disabled={!props.canPrepareWaveforms}
+                onClick={() => runAction(props.onPrepareWaveforms)}>
+                <span>Prepare All Waveforms</span>
+              </button>
+
               <Show when={props.hasFolder}>
                 <button
                   id="menu-item-close-folder"
                   type="button"
-                  class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                  class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                   onClick={() => runAction(props.onCloseFolder)}
                 >
                   <div class="flex items-center gap-2">
@@ -168,13 +170,13 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 </button>
               </Show>
 
-              <div class="h-px bg-[#1c1d1f] my-1" />
+              <div class="h-px bg-[#535f6c] my-1" />
 
               <button
                 id="menu-item-export"
                 type="button"
                 disabled={!props.hasFolder}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onOpenExport)}
               >
                 <div class="flex items-center gap-2">
@@ -188,7 +190,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 id="menu-item-slicer"
                 type="button"
                 disabled={!props.canSlice}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onOpenSlicer)}
               >
                 <div class="flex items-center gap-2">
@@ -202,7 +204,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 id="menu-item-loop"
                 type="button"
                 disabled={!props.canSlice}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onOpenLoopTool)}
               >
                 <div class="flex items-center gap-2">
@@ -216,7 +218,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 id="menu-item-effects"
                 type="button"
                 disabled={!props.canSlice}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onOpenEffects)}
               >
                 <div class="flex items-center gap-2">
@@ -226,12 +228,12 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 <span class="text-md font-mono opacity-60">Ctrl+P</span>
               </button>
 
-              <div class="h-px bg-[#1c1d1f] my-1" />
+              <div class="h-px bg-[#535f6c] my-1" />
 
               <button
                 id="menu-item-drag-folder"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(props.onOpenDragFolder)}
               >
                 <div class="flex items-center gap-2">
@@ -243,7 +245,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
               <button
                 id="menu-item-settings"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(props.onOpenSettings)}
               >
                 <div class="flex items-center gap-2">
@@ -262,8 +264,8 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             type="button"
             class={`h-7 min-h-[28px] px-2.5 rounded-[3px] text-md flex items-center font-medium transition-colors cursor-pointer ${
               activeMenu() === 'edit'
-                ? 'bg-[#007acc] text-white font-semibold'
-                : 'text-[#f0f3f6] hover:bg-white/10'
+                ? 'bg-[#475d71] text-white font-semibold'
+                : 'text-[#eff4f8] hover:bg-white/10'
             }`}
             onClick={() => setActiveMenu(activeMenu() === 'edit' ? null : 'edit')}
             onMouseEnter={() => handleMenuHover('edit')}
@@ -271,12 +273,12 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             Edit
           </button>
           <Show when={activeMenu() === 'edit'}>
-            <div id="menu-dropdown-edit" class="absolute left-0 top-full mt-1 w-72 bg-[#32353a] border border-[#1c1d1f] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans">
+            <div id="menu-dropdown-edit" class="absolute left-0 top-full mt-1 w-72 bg-[#4a5562] border border-[#535f6c] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans">
               <button
                 id="menu-item-undo"
                 type="button"
                 disabled={!props.undoLabel}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onUndo)}
               >
                 <span class="truncate">{props.undoLabel ? `Undo: ${props.undoLabel}` : 'Undo'}</span>
@@ -286,20 +288,20 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 id="menu-item-redo"
                 type="button"
                 disabled={!props.redoLabel}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onRedo)}
               >
                 <span class="truncate">{props.redoLabel ? `Redo: ${props.redoLabel}` : 'Redo'}</span>
                 <span class="text-md font-mono opacity-60 shrink-0 ml-2">Ctrl+Shift+Z</span>
               </button>
 
-              <div class="h-px bg-[#1c1d1f] my-1" />
+              <div class="h-px bg-[#535f6c] my-1" />
 
               <button
                 id="menu-item-select-all"
                 type="button"
                 disabled={!props.hasFolder}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onSelectAll)}
               >
                 <span>Select All Filtered</span>
@@ -310,20 +312,20 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 id="menu-item-clear-selection"
                 type="button"
                 disabled={!props.hasSelection}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onClearSelection)}
               >
                 <span>Clear Selection</span>
                 <span class="text-md font-mono opacity-60">Esc</span>
               </button>
 
-              <div class="h-px bg-[#1c1d1f] my-1" />
+              <div class="h-px bg-[#535f6c] my-1" />
 
               <button
                 id="menu-item-set-category"
                 type="button"
                 disabled={!props.hasSelection}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onSetCategory)}
               >
                 <div class="flex items-center gap-2">
@@ -336,7 +338,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 id="menu-item-clear-category"
                 type="button"
                 disabled={!props.hasSelection}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
                 onClick={() => runAction(props.onClearCategorySelection)}
               >
                 <div class="flex items-center gap-2">
@@ -345,12 +347,12 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 </div>
               </button>
 
-              <div class="h-px bg-[#1c1d1f] my-1" />
+              <div class="h-px bg-[#535f6c] my-1" />
 
               <button
                 id="menu-item-reset-filters"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(props.onClearFilters)}
               >
                 <div class="flex items-center gap-2">
@@ -369,8 +371,8 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             type="button"
             class={`h-7 min-h-[28px] px-2.5 rounded-[3px] text-md flex items-center font-medium transition-colors cursor-pointer ${
               activeMenu() === 'select'
-                ? 'bg-[#007acc] text-white font-semibold'
-                : 'text-[#f0f3f6] hover:bg-white/10'
+                ? 'bg-[#475d71] text-white font-semibold'
+                : 'text-[#eff4f8] hover:bg-white/10'
             }`}
             onClick={() => setActiveMenu(activeMenu() === 'select' ? null : 'select')}
             onMouseEnter={() => handleMenuHover('select')}
@@ -378,11 +380,11 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             Select
           </button>
           <Show when={activeMenu() === 'select'}>
-            <div id="menu-dropdown-select" class="absolute left-0 top-full mt-1 w-64 bg-[#32353a] border border-[#1c1d1f] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans">
+            <div id="menu-dropdown-select" class="absolute left-0 top-full mt-1 w-64 bg-[#4a5562] border border-[#535f6c] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans">
               <button
                 id="menu-item-toggle-favorites-filter"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(props.onToggleFavorites)}
               >
                 <div class="flex items-center gap-2">
@@ -392,12 +394,12 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
                 {props.favoritesOnly && <Check size={13} />}
               </button>
 
-              <div class="h-px bg-[#1c1d1f] my-1" />
+              <div class="h-px bg-[#535f6c] my-1" />
 
               <button
                 id="menu-item-channels-all"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(() => props.onSetChannels(''))}
               >
                 <span>Channels: All</span>
@@ -407,7 +409,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
               <button
                 id="menu-item-channels-mono"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(() => props.onSetChannels('1'))}
               >
                 <span>Channels: Mono Only</span>
@@ -417,7 +419,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
               <button
                 id="menu-item-channels-stereo"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(() => props.onSetChannels('2'))}
               >
                 <span>Channels: Stereo Only</span>
@@ -434,8 +436,8 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             type="button"
             class={`h-7 min-h-[28px] px-2.5 rounded-[3px] text-md flex items-center font-medium transition-colors cursor-pointer ${
               activeMenu() === 'view'
-                ? 'bg-[#007acc] text-white font-semibold'
-                : 'text-[#f0f3f6] hover:bg-white/10'
+                ? 'bg-[#475d71] text-white font-semibold'
+                : 'text-[#eff4f8] hover:bg-white/10'
             }`}
             onClick={() => setActiveMenu(activeMenu() === 'view' ? null : 'view')}
             onMouseEnter={() => handleMenuHover('view')}
@@ -443,15 +445,15 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             View
           </button>
           <Show when={activeMenu() === 'view'}>
-            <div id="menu-dropdown-view" class="absolute left-0 top-full mt-1 w-72 bg-[#32353a] border border-[#1c1d1f] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans">
+            <div id="menu-dropdown-view" class="absolute left-0 top-full mt-1 w-72 bg-[#4a5562] border border-[#535f6c] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans">
               <button
                 id="menu-item-toggle-sidebar"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(props.onToggleSidebar)}
               >
                 <div class="flex items-center gap-2">
-                  <PanelLeft size={13} />
+                  <PanelRight size={13} />
                   <span>Sidebar (Categories / Folders)</span>
                 </div>
                 <div class="flex items-center gap-1.5">
@@ -464,7 +466,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
               <button
                 id="menu-item-toggle-infinite-scroll"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(props.onToggleInfiniteScroll)}
               >
                 <div class="flex items-center gap-2">
@@ -477,7 +479,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
               <button
                 id="menu-item-toggle-autoplay"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(props.onToggleAutoPlay)}
               >
                 <div class="flex items-center gap-2">
@@ -500,8 +502,8 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             type="button"
             class={`h-7 min-h-[28px] px-2.5 rounded-[3px] text-md flex items-center font-medium transition-colors cursor-pointer ${
               activeMenu() === 'help'
-                ? 'bg-[#007acc] text-white font-semibold'
-                : 'text-[#f0f3f6] hover:bg-white/10'
+                ? 'bg-[#475d71] text-white font-semibold'
+                : 'text-[#eff4f8] hover:bg-white/10'
             }`}
             onClick={() => setActiveMenu(activeMenu() === 'help' ? null : 'help')}
             onMouseEnter={() => handleMenuHover('help')}
@@ -509,11 +511,11 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             Help
           </button>
           <Show when={activeMenu() === 'help'}>
-            <div id="menu-dropdown-help" class="absolute left-0 top-full mt-1 w-64 bg-[#32353a] border border-[#1c1d1f] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans">
+            <div id="menu-dropdown-help" class="absolute left-0 top-full mt-1 w-64 bg-[#4a5562] border border-[#535f6c] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans">
               <button
                 id="menu-item-help-guide"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(props.onOpenHelp)}
               >
                 <div class="flex items-center gap-2">
@@ -526,7 +528,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
               <button
                 id="menu-item-help-settings"
                 type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#007acc] hover:text-white text-[#f0f3f6] text-left cursor-pointer transition-colors"
+                class="px-3 py-1.5 flex items-center justify-between hover:bg-[#aac0d3] hover:text-[#212a33] text-[#eff4f8] text-left cursor-pointer transition-colors"
                 onClick={() => runAction(props.onOpenSettings)}
               >
                 <div class="flex items-center gap-2">
@@ -540,28 +542,15 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
       </div>
 
       {/* Vertical Divider */}
-      <div class="h-4 w-px bg-[#1c1d1f] mx-1 shrink-0" />
+      <div class="h-4 w-px bg-[#535f6c] mx-1 shrink-0" />
 
       {/* Main Integrated Workspace Controls */}
       <div id="menubar-controls-group" class="flex items-center gap-2 flex-1 min-w-0">
         <Show when={props.hasFolder}>
-          {/* Integrated Search Input - Expands to fill available room */}
-          <div id="menubar-search-container" class="flex-1 min-w-[200px]">
-            <SearchInput
-              id="menubar-search-input"
-              ref={props.searchInputRef}
-              value={props.query}
-              onInput={props.onInputQuery}
-              placeholder="Search sounds… (Ctrl+F)"
-              count={{ current: props.resultsCount, total: props.countPending ? undefined : props.matchingCount }}
-              onClear={() => props.onInputQuery('')}
-            />
-          </div>
-
           {/* Active Category Filter Chip */}
           <Show when={props.selectedCategory}>
-            <div id="menubar-active-category-chip" class="inline-flex items-center gap-1.5 h-7 min-h-[28px] px-2 rounded-[3px] bg-[#007acc]/20 border border-[#007acc] text-[#f0f3f6] text-md font-mono shrink-0">
-              <Tag size={11} class="text-[#007acc]" />
+            <div id="menubar-active-category-chip" class="inline-flex items-center gap-1.5 h-7 min-h-[28px] px-2 rounded-[3px] bg-[#aac0d3]/20 border border-[#aac0d3] text-[#eff4f8] text-md font-mono shrink-0">
+              <Tag size={11} class="text-[#aac0d3]" />
               <span class="font-semibold truncate max-w-[120px]">{props.selectedCategory}</span>
               <Show when={props.selectedSubcategory}>
                 <span class="opacity-50">/</span>
@@ -581,8 +570,8 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
 
           {/* Active Folder Filter Chip */}
           <Show when={props.selectedFolder}>
-            <div id="menubar-active-folder-chip" class="inline-flex items-center gap-1.5 h-7 min-h-[28px] px-2 rounded-[3px] bg-[#007acc]/20 border border-[#007acc] text-[#f0f3f6] text-md font-mono shrink-0" title={props.selectedFolder}>
-              <Folder size={11} class="text-[#007acc]" />
+            <div id="menubar-active-folder-chip" class="inline-flex items-center gap-1.5 h-7 min-h-[28px] px-2 rounded-[3px] bg-[#aac0d3]/20 border border-[#aac0d3] text-[#eff4f8] text-md font-mono shrink-0" title={props.selectedFolder}>
+              <Folder size={11} class="text-[#aac0d3]" />
               <span class="font-semibold truncate max-w-[220px]">
                 {props.selectedFolder.startsWith(props.libraryRoot)
                   ? props.selectedFolder.slice(props.libraryRoot.length).replace(/^[\\/]/, '')
@@ -617,27 +606,27 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
           {/* Max Duration Filter */}
           <div
             id="menubar-duration-filter"
-            class="flex items-center h-7 min-h-[28px] px-2 rounded-[3px] bg-[#1e2022] border border-[#1c1d1f] text-md text-[#8b949e] gap-1 focus-within:border-[#007acc] shrink-0"
+            class="flex items-center h-7 min-h-[28px] px-2 rounded-[3px] bg-[#333d48] border border-[#535f6c] text-md text-[#c1cbd5] gap-1 focus-within:border-[#aac0d3] shrink-0"
             title="Filter sounds shorter than or equal to max duration"
           >
-            <Clock size={12} class="text-[#8b949e] shrink-0" />
-            <span class="text-md font-medium uppercase tracking-wider text-[#8b949e]">Max</span>
+            <Clock size={12} class="text-[#c1cbd5] shrink-0" />
+            <span class="text-md font-medium uppercase tracking-wider text-[#c1cbd5]">Max</span>
             <input
               id="menubar-duration-input"
               type="number"
-              class="w-10 bg-transparent text-md text-[#f0f3f6] font-mono focus:outline-none tabular-nums text-right"
+              class="w-10 bg-transparent text-md text-[#eff4f8] font-mono focus:outline-none tabular-nums text-right"
               placeholder="∞"
               min="0"
               step="0.5"
               value={props.maxDuration}
               onInput={(e) => props.onChangeMaxDuration(e.currentTarget.value)}
             />
-            <span class="text-md text-[#8b949e]">s</span>
+            <span class="text-md text-[#c1cbd5]">s</span>
             <Show when={props.maxDuration}>
               <button
                 id="menubar-clear-duration-btn"
                 type="button"
-                class="w-3.5 h-3.5 flex items-center justify-center rounded text-[#8b949e] hover:text-[#f0f3f6] transition-colors cursor-pointer"
+                class="w-3.5 h-3.5 flex items-center justify-center rounded text-[#c1cbd5] hover:text-[#eff4f8] transition-colors cursor-pointer"
                 onClick={() => props.onChangeMaxDuration('')}
                 title="Clear duration filter"
               >
@@ -677,22 +666,22 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             onClick={props.onToggleAutoPlay}
             class="h-7 min-h-[28px] px-2 rounded-[3px] border text-md flex items-center gap-1.5 font-medium transition-colors cursor-pointer select-none shrink-0"
             classList={{
-              'bg-[#007acc]/20 border-[#007acc] text-[#f0f3f6] shadow-xs': props.autoPlay,
-              'bg-[#1e2022] border-[#1c1d1f] text-[#8b949e] hover:text-[#f0f3f6] hover:bg-[#32353a]': !props.autoPlay
+              'bg-[#aac0d3]/20 border-[#aac0d3] text-[#eff4f8] shadow-xs': props.autoPlay,
+              'bg-[#333d48] border-[#535f6c] text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-[#4a5562]': !props.autoPlay
             }}
             title="Toggle auto-play when selecting a sound (Alt+A)"
           >
             <Zap
               size={12}
-              class={props.autoPlay ? 'text-[#007acc]' : 'text-[#8b949e]'}
+              class={props.autoPlay ? 'text-[#aac0d3]' : 'text-[#c1cbd5]'}
             />
             <span class="text-md">Auto-Play</span>
             <span
               id="menubar-autoplay-indicator"
               class="px-1.5 py-0.2 rounded text-[11px] font-bold uppercase tracking-wider ml-0.5"
               classList={{
-                'bg-[#007acc] text-white': props.autoPlay,
-                'bg-[#1c1d1f] text-[#8b949e]': !props.autoPlay
+                'bg-[#475d71] text-white': props.autoPlay,
+                'bg-[#535f6c] text-[#c1cbd5]': !props.autoPlay
               }}
             >
               {props.autoPlay ? 'ON' : 'OFF'}
@@ -716,8 +705,8 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
 
       {/* Active Document / Library Breadcrumb */}
       <Show when={props.hasFolder && props.folderName}>
-        <div id="menubar-library-breadcrumb" class="ml-auto pl-3 border-l border-[#1c1d1f] flex items-center gap-1.5 text-md font-mono text-[#8b949e] truncate max-w-xs shrink-0">
-          <Folder size={13} class="text-[#007acc] shrink-0" />
+        <div id="menubar-library-breadcrumb" class="ml-auto pl-3 border-l border-[#535f6c] flex items-center gap-1.5 text-md font-mono text-[#c1cbd5] truncate max-w-xs shrink-0">
+          <Folder size={13} class="text-[#aac0d3] shrink-0" />
           <span class="truncate">{props.folderName}</span>
         </div>
       </Show>

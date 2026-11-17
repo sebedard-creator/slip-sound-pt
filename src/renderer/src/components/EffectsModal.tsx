@@ -1,3 +1,4 @@
+import EqGraph from './EqGraph'
 import {
   For,
   JSX,
@@ -61,6 +62,8 @@ import {
   updateRack
 } from '../processingStore'
 import {
+  type EqBand,
+  type EqFilter,
   type FadeCurve,
   type GainDecision,
   type LoudnessMeasurement,
@@ -70,6 +73,9 @@ import {
   LIMITS,
   describeEffects,
   effectsOf,
+  eqBandActive,
+  eqWebAudioQ,
+  isIdentity,
   sourceToOutput,
   outputToSource,
   suffixFor,
@@ -126,6 +132,9 @@ export interface EffectsModalProps {
   onExport: (files: ExportFile[], processing: ProcessingSettings | undefined) => void
   // Open the processed result in another tool.
   onSendTo?: (target: SendTarget, row: SoundRow) => void
+  onSpot?: (item: EffectsItem, processing: ProcessingSettings) => Promise<void>
+  spotBusy: boolean
+  spotError: string
 }
 
 export default function EffectsModal(props: EffectsModalProps): JSX.Element {
@@ -134,7 +143,7 @@ export default function EffectsModal(props: EffectsModalProps): JSX.Element {
       id="effects-modal"
       isOpen={props.items.length > 0}
       onClose={() => {
-        if (!props.blocked) props.onClose()
+        if (!props.blocked && !props.spotBusy) props.onClose()
       }}
       title={
         <div class="flex items-center gap-2.5 min-w-0">
@@ -157,6 +166,9 @@ export default function EffectsModal(props: EffectsModalProps): JSX.Element {
           blocked={props.blocked}
           onExport={props.onExport}
           onSendTo={props.onSendTo}
+          onSpot={props.onSpot}
+          spotBusy={props.spotBusy}
+          spotError={props.spotError}
         />
       </Show>
     </Modal>
@@ -172,6 +184,9 @@ function EffectsEditor(props: {
   blocked: boolean
   onExport: (files: ExportFile[], processing: ProcessingSettings | undefined) => void
   onSendTo?: (target: SendTarget, row: SoundRow) => void
+  onSpot?: (item: EffectsItem, processing: ProcessingSettings) => Promise<void>
+  spotBusy: boolean
+  spotError: string
 }): JSX.Element {
   let origCanvas: HTMLCanvasElement | undefined
   let origWrap: HTMLDivElement | undefined
@@ -200,11 +215,45 @@ function EffectsEditor(props: {
   // ---- Audio ----
   let audioCtx: AudioContext | undefined
   let gainNode: GainNode | undefined
+  let liveFilters: BiquadFilterNode[] = []
+  const filterTargets = new WeakMap<AudioParam, number>()
+  const liveEq = createMemo(() => isIdentity({ ...rack(), eq: DEFAULT_PROCESSING.eq }))
+  const [adjustingEq, setAdjustingEq] = createSignal(false)
+
+  function updateLiveFilters(smooth: boolean): void {
+    if (!audioCtx) return
+    const now = audioCtx.currentTime
+    const limit = audioCtx.sampleRate / 2
+    rack().eq.forEach((band, index) => {
+      const filter = liveFilters[index]
+      const frequency = Math.min(band.frequency, limit - 1)
+      const inRange = band.frequency < limit
+      const type = (inRange && band.filter) || 'peaking'
+      if (filter.type !== type) filter.type = type
+      const gain = inRange ? band.gainDb : 0
+      const set = (param: AudioParam, value: number): void => {
+        if (smooth && filterTargets.get(param) === value) return
+        filterTargets.set(param, value)
+        param.cancelScheduledValues(now)
+        if (smooth) param.setTargetAtTime(value, now, 0.006)
+        else param.setValueAtTime(value, now)
+      }
+      set(filter.frequency, frequency)
+      set(filter.gain, gain)
+      set(filter.Q, inRange ? eqWebAudioQ(band) : band.q)
+    })
+  }
   const getCtx = (): AudioContext => {
     if (!audioCtx) {
       audioCtx = new AudioContext()
       gainNode = audioCtx.createGain()
       gainNode.connect(audioCtx.destination)
+      liveFilters = DEFAULT_PROCESSING.eq.map(() => {
+        const filter = audioCtx!.createBiquadFilter()
+        filter.type = 'peaking'
+        return filter
+      })
+      liveFilters.forEach((filter, index) => filter.connect(liveFilters[index + 1] ?? gainNode!))
     }
     return audioCtx
   }
@@ -268,6 +317,7 @@ function EffectsEditor(props: {
     clearTimeout(renderTimer)
     const token = ++renderToken
     setRenderError(null)
+    if (adjustingEq()) return
     if (!active) {
       setResult(null)
       setRendering(false)
@@ -298,6 +348,7 @@ function EffectsEditor(props: {
     const settings = { ...rack(), enabled: true }
     clearTimeout(measureTimer)
     const token = ++measureToken
+    if (adjustingEq()) return
     if (!capabilities().ebur128) {
       setReadout(null)
       return
@@ -323,6 +374,13 @@ function EffectsEditor(props: {
   let startCtxTime = 0
   let startPos = 0
   let rafId: number | undefined
+  let playbackLength = 0
+  let sourceUsesLiveEq = false
+
+  createEffect(() => {
+    rack()
+    if (sourceUsesLiveEq) updateLiveFilters(true)
+  })
 
   createEffect(() => {
     const v = muted() ? 0 : volume()
@@ -330,14 +388,14 @@ function EffectsEditor(props: {
   })
 
   // With no effects there's nothing different to hear, so "effects" plays the original.
-  const hearing = (): Listen => (listen() === 'effects' && result() ? 'effects' : 'original')
+  const hearing = (): Listen => (listen() === 'effects' && (liveEq() || result()) ? 'effects' : 'original')
   const lengthOf = (mode: Listen): number =>
-    mode === 'effects' ? (result()?.buffer.duration ?? 0) : span().end - span().start
+    mode === 'effects' && !liveEq() ? (result()?.buffer.duration ?? 0) : span().end - span().start
   const mapping = (): TimeMapping => timeMapping(rack(), span().start, span().end)
 
   function currentPos(): number {
     if (!audioCtx || !playing()) return pos()
-    return Math.min(lengthOf(hearing()), startPos + audioCtx.currentTime - startCtxTime)
+    return Math.min(playbackLength, startPos + audioCtx.currentTime - startCtxTime)
   }
 
   function stopSource(): void {
@@ -351,6 +409,7 @@ function EffectsEditor(props: {
       source.disconnect()
       source = undefined
     }
+    sourceUsesLiveEq = false
     cancelAnimationFrame(rafId!)
   }
 
@@ -365,8 +424,10 @@ function EffectsEditor(props: {
     void ctx.resume()
     stopSource()
     const src = ctx.createBufferSource()
-    src.connect(gainNode!)
-    if (mode === 'effects') {
+    sourceUsesLiveEq = mode === 'effects' && liveEq()
+    if (sourceUsesLiveEq) updateLiveFilters(false)
+    src.connect(sourceUsesLiveEq ? liveFilters[0] : gainNode!)
+    if (mode === 'effects' && !sourceUsesLiveEq) {
       src.buffer = result()!.buffer
       src.start(0, from)
     } else {
@@ -382,6 +443,7 @@ function EffectsEditor(props: {
     source = src
     startCtxTime = ctx.currentTime
     startPos = from
+    playbackLength = len
     setPos(from)
     setPlaying(true)
     rafId = requestAnimationFrame(tick)
@@ -429,11 +491,18 @@ function EffectsEditor(props: {
           setPos(0)
           return
         }
-        if (untrack(listen) === 'effects' && (r || prev)) startPlayback(untrack(currentPos))
+        const shouldRestart = sourceUsesLiveEq ? !untrack(liveEq) && r : r || prev
+        if (untrack(listen) === 'effects' && shouldRestart) startPlayback(untrack(currentPos))
       },
       { defer: true }
     )
   )
+
+  createEffect(on(liveEq, available => {
+    if (available && untrack(playing) && untrack(listen) === 'effects' && !sourceUsesLiveEq) {
+      startPlayback(untrack(currentPos))
+    }
+  }, { defer: true }))
 
   // Switching to another sound stops playback.
   createEffect(on(row, () => stop(), { defer: true }))
@@ -451,7 +520,7 @@ function EffectsEditor(props: {
     const token = ++dragToken
     setDragFiles(null)
     setDragDone(0)
-    if (items.length > MAX_DRAG || rawDrag()) return
+    if (adjustingEq() || items.length > MAX_DRAG || rawDrag()) return
     dragTimer = setTimeout(async () => {
       const out: Array<{ path: string; name: string }> = []
       for (const it of items) {
@@ -538,7 +607,6 @@ function EffectsEditor(props: {
       drawWaveform(ctx, o.wave, Math.floor(width), RULER_H, height - RULER_H, start, end, () =>
         hearing() === 'original' ? 'rgba(255,255,255,0.8)' : ORIGINAL_COLOR
       )
-      drawPlayhead(ctx, 'original', width, height)
     }
     ctx.restore()
   }
@@ -568,41 +636,35 @@ function EffectsEditor(props: {
         len,
         () => RESULT_COLOR
       )
-      drawPlayhead(ctx, 'effects', width, height)
     }
     ctx.restore()
   }
 
-  // Solid playhead on the waveform being heard; a faint matching one on the other.
-  function drawPlayhead(
-    ctx: CanvasRenderingContext2D,
-    lane: Listen,
-    width: number,
-    height: number
-  ): void {
-    const heard = hearing()
-    if (!playing() && pos() === 0) return
-    const len = lengthOf(lane)
-    if (len <= 0) return
-    const p = lane === heard ? pos() : convert(pos(), heard, lane)
-    if (heard === 'original' && lane === 'effects' && !result()) return
-    const x = Math.round((p / len) * width)
-    if (x < 0 || x > width) return
-    ctx.fillStyle = '#ffffff'
-    ctx.globalAlpha = lane === heard ? 1 : 0.35
-    ctx.fillRect(x, 0, 1.5, height)
-    ctx.globalAlpha = 1
+  // Move the playhead independently of the waveform canvas.
+  function Playhead(props: { lane: Listen }) {
+    const fraction = createMemo(() => {
+      const lane = props.lane
+      if (!(lane === 'original' ? original() : result())) return undefined
+      if (!playing() && pos() === 0) return undefined
+      const heard = hearing()
+      const len = lengthOf(lane)
+      if (len <= 0) return undefined
+      const p = (lane === heard ? pos() : convert(pos(), heard, lane)) / len
+      return p >= 0 && p <= 1 ? p : undefined
+    })
+    return (
+      <div class="pointer-events-none absolute inset-0" aria-hidden="true"
+        style={{ display: fraction() === undefined ? 'none' : undefined }}>
+        <div class="absolute inset-0" style={{ transform: `translateX(${(fraction() ?? 0) * 100}%)` }}>
+          <div class="absolute inset-y-0 left-0 w-[1.5px] bg-white"
+            style={{ opacity: hearing() === props.lane ? 1 : 0.35 }} />
+        </div>
+      </div>
+    )
   }
 
-  createEffect(() => {
-    original()
-    result()
-    pos()
-    playing()
-    listen()
-    drawOriginal()
-    drawResult()
-  })
+  createEffect(drawOriginal)
+  createEffect(drawResult)
 
   // Click a waveform to hear that version from there.
   function seekFrom(lane: Listen, e: MouseEvent, wrap: HTMLDivElement | undefined): void {
@@ -703,7 +765,7 @@ function EffectsEditor(props: {
           >
             <Kbd>B</Kbd>
           </span>
-          <div class="flex items-center gap-1.5 px-2 h-8 rounded-[3px] bg-[#1e2022] border border-[#1c1d1f]">
+          <div class="flex items-center gap-1.5 px-2 h-8 rounded-[3px] bg-[#333d48] border border-[#535f6c]">
             <IconButton
               size="xs"
               class="border-0! bg-transparent! shadow-none!"
@@ -722,7 +784,7 @@ function EffectsEditor(props: {
                 setVolume(parseFloat(e.currentTarget.value))
                 if (muted()) setMuted(false)
               }}
-              class="w-24 accent-[#007acc] h-2 cursor-pointer"
+              class="w-24 accent-[#aac0d3] h-2 cursor-pointer"
             />
           </div>
           <span class="font-mono text-md tabular-nums text-[var(--text-muted)] px-2">
@@ -782,17 +844,18 @@ function EffectsEditor(props: {
           <div
             id="effects-original-wave"
             ref={origWrap}
-            class="relative w-full h-28 bg-[#1e2022] border rounded-[3px] overflow-hidden cursor-pointer"
+            class="relative w-full h-28 bg-[#333d48] border rounded-[3px] overflow-hidden cursor-pointer"
             classList={{
-              'border-[#1c1d1f]': hearing() !== 'original',
+              'border-[#535f6c]': hearing() !== 'original',
               'border-white/40': hearing() === 'original'
             }}
             onMouseDown={(e) => seekFrom('original', e, origWrap)}
           >
             <canvas ref={origCanvas} class="w-full h-full block" />
+            <Playhead lane="original" />
             <Show when={!original() && !loadError()}>
-              <div class="absolute inset-0 flex items-center justify-center gap-2 text-md text-[#8b949e]">
-                <RefreshCw size={16} class="animate-spin text-[#007acc]" />
+              <div class="absolute inset-0 flex items-center justify-center gap-2 text-md text-[#c1cbd5]">
+                <RefreshCw size={16} class="animate-spin text-[#aac0d3]" />
                 <span>Decoding audio…</span>
               </div>
             </Show>
@@ -808,6 +871,7 @@ function EffectsEditor(props: {
               With effects
               <span class="font-normal text-[var(--text-muted)]">
                 {summary().length > 0 ? ` · ${summary().join(' · ')}` : ''}
+                {liveEq() ? ' · Live EQ' : ''}
               </span>
             </span>
             <Show when={rendering()}>
@@ -819,15 +883,16 @@ function EffectsEditor(props: {
           <div
             id="effects-result-wave"
             ref={outWrap}
-            class="relative w-full h-28 bg-[#1e2022] border rounded-[3px] overflow-hidden"
+            class="relative w-full h-28 bg-[#333d48] border rounded-[3px] overflow-hidden"
             classList={{
               'cursor-pointer': !!result(),
-              'border-[#1c1d1f]': hearing() !== 'effects',
+              'border-[#535f6c]': hearing() !== 'effects',
               'border-amber-400/60': hearing() === 'effects'
             }}
             onMouseDown={(e) => seekFrom('effects', e, outWrap)}
           >
             <canvas ref={outCanvas} class="w-full h-full block" />
+            <Playhead lane="effects" />
             <Show when={!rackActive()}>
               <div class="absolute inset-0 flex items-center justify-center text-md text-[var(--text-muted)] px-6 text-center">
                 No effects yet. Pick a preset on the left or change a setting below.
@@ -848,8 +913,13 @@ function EffectsEditor(props: {
             <SpeedPitchCard />
             <FadesCard />
             <LevelCard readout={readout()} />
+            <div class="col-span-4"><EqualizerCard buffer={original()?.buffer ?? null} region={region()} onAdjusting={setAdjustingEq} /></div>
           </div>
         </div>
+
+        <Show when={props.spotError}>
+          <p role="alert" class="px-3.5 py-1 text-red-300 break-words">{props.spotError}</p>
+        </Show>
 
         {/* Footer: output */}
         <div class="px-3.5 py-3 flex items-center gap-3 border-t border-[var(--border-color)] shrink-0">
@@ -897,9 +967,9 @@ function EffectsEditor(props: {
             onDragStart={onDragStart}
             class="h-8 px-3 flex items-center gap-1.5 rounded-[3px] border text-md font-medium whitespace-nowrap transition-colors"
             classList={{
-              'cursor-grab active:cursor-grabbing bg-[#1e2022] border-[#007acc]/60 text-[#f0f3f6] hover:bg-[#007acc]/20':
+              'cursor-grab active:cursor-grabbing bg-[#333d48] border-[#aac0d3]/60 text-[#eff4f8] hover:bg-[#aac0d3]/20':
                 dragReady(),
-              'cursor-wait bg-[#1e2022] border-[#1c1d1f] text-[var(--text-muted)]': !dragReady()
+              'cursor-wait bg-[#333d48] border-[#535f6c] text-[var(--text-muted)]': !dragReady()
             }}
             title="Drag straight into your editor or DAW. Files are kept in the Drag Exports folder."
           >
@@ -908,6 +978,20 @@ function EffectsEditor(props: {
             </Show>
             {dragLabel()}
           </div>
+          <Show when={props.onSpot && !multi() && !item().virtual}>
+            <Button
+              id="effects-spot-btn"
+              size="sm"
+              disabled={!rackActive() || props.spotBusy || adjustingEq()}
+              title={region() ? 'Spot the selected region with these effects' : 'Spot the whole sound with these effects'}
+              onClick={() => {
+                stop()
+                void props.onSpot?.(item(), rack())
+              }}
+            >
+              {props.spotBusy ? 'Spotting…' : 'Spot with Effects'}
+            </Button>
+          </Show>
           <Button
             id="effects-export-btn"
             variant="primary"
@@ -982,8 +1066,8 @@ function PresetSidebar(): JSX.Element {
       <div
         class="group flex items-center h-8 shrink-0 pr-1 rounded-[3px] transition-colors"
         classList={{
-          'bg-[#007acc] text-white': active(),
-          'text-[#f0f3f6] hover:bg-white/5': !active()
+          'bg-[#475d71] text-white': active(),
+          'text-[#eff4f8] hover:bg-white/5': !active()
         }}
       >
         <button
@@ -1077,7 +1161,7 @@ function PresetSidebar(): JSX.Element {
                 setNaming(false)
               }
             }}
-            class="h-8 w-full px-2 bg-[#1e2022] border border-[#007acc] rounded-[3px] text-md text-[#f0f3f6] focus:outline-none"
+            class="h-8 w-full px-2 bg-[#333d48] border border-[#aac0d3] rounded-[3px] text-md text-[#eff4f8] focus:outline-none"
           />
           <div class="flex gap-1.5">
             <Button
@@ -1138,10 +1222,10 @@ function Card(props: {
 }): JSX.Element {
   return (
     <div
-      class="flex flex-col gap-2 p-3 rounded-[3px] border bg-[#1e2022] text-md"
+      class="flex flex-col gap-2 p-3 rounded-[3px] border bg-[#333d48] text-md"
       classList={{
         'border-amber-500/50': props.active,
-        'border-[#1c1d1f]': !props.active
+        'border-[#535f6c]': !props.active
       }}
     >
       <div class="flex items-center justify-between h-8">
@@ -1185,32 +1269,46 @@ function ValueBox(props: {
   min: number
   max: number
   id?: string
+  label?: string
+  stepper?: boolean
 }): JSX.Element {
   const clamp = (v: number): number => Math.min(props.max, Math.max(props.min, v))
+  const adjust = (direction: number): void => props.onChange(clamp(props.value + direction * props.step))
   const commit = (el: HTMLInputElement): void => {
     const v = parseFloat(el.value.replace('−', '-'))
     if (Number.isFinite(v)) props.onChange(clamp(v))
     el.value = props.value.toFixed(props.precision)
   }
   return (
-    <label class="flex items-center w-28 h-8 px-2 gap-1.5 bg-[#26282b] border border-[#1c1d1f] focus-within:border-[#007acc] rounded-[3px] shrink-0 cursor-text">
-      <input
-        id={props.id}
-        type="text"
-        inputmode="decimal"
-        class="flex-1 min-w-0 bg-transparent font-mono tabular-nums text-right text-md text-[#f0f3f6] focus:outline-none"
-        value={props.value.toFixed(props.precision)}
-        onChange={(e) => commit(e.currentTarget)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') e.currentTarget.blur()
-          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            e.preventDefault()
-            props.onChange(clamp(props.value + (e.key === 'ArrowUp' ? 1 : -1) * props.step))
-          }
-        }}
-      />
-      <span class="w-9 text-[var(--text-muted)] text-md">{props.unit}</span>
-    </label>
+    <div class={props.stepper ? 'inline-flex items-center gap-1' : 'contents'}>
+      <Show when={props.stepper}>
+        <Button size="xs" aria-label={`Decrease ${props.label}`} title={`Decrease by ${props.step} ${props.unit}`}
+          disabled={props.value <= props.min} onClick={() => adjust(-1)}>−</Button>
+      </Show>
+      <label class="flex items-center w-28 h-8 px-2 gap-1.5 bg-[#39434e] border border-[#535f6c] focus-within:border-[#aac0d3] rounded-[3px] shrink-0 cursor-text">
+        <input
+          id={props.id}
+          aria-label={props.label}
+          type="text"
+          inputmode="decimal"
+          class="flex-1 min-w-0 bg-transparent font-mono tabular-nums text-right text-md text-[#eff4f8] focus:outline-none"
+          value={props.value.toFixed(props.precision)}
+          onChange={(e) => commit(e.currentTarget)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur()
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+              e.preventDefault()
+              adjust(e.key === 'ArrowUp' ? 1 : -1)
+            }
+          }}
+        />
+        <span class="w-9 text-[var(--text-muted)] text-md">{props.unit}</span>
+      </label>
+      <Show when={props.stepper}>
+        <Button size="xs" aria-label={`Increase ${props.label}`} title={`Increase by ${props.step} ${props.unit}`}
+          disabled={props.value >= props.max} onClick={() => adjust(1)}>+</Button>
+      </Show>
+    </div>
   )
 }
 
@@ -1250,13 +1348,13 @@ function Pill(props: { id: string; on: boolean; onChange: (on: boolean) => void 
       class="flex items-center w-9 h-5 p-[3px] rounded-full border shrink-0 transition-colors cursor-pointer"
       classList={{
         'justify-end bg-amber-500 border-amber-500': props.on,
-        'justify-start bg-[#26282b] border-[#4a4e55] hover:border-[#8b949e]': !props.on
+        'justify-start bg-[#39434e] border-[#4a4e55] hover:border-[#c1cbd5]': !props.on
       }}
       onClick={() => props.onChange(!props.on)}
     >
       <span
         class="block w-3 h-3 rounded-full"
-        classList={{ 'bg-white': props.on, 'bg-[#8b949e]': !props.on }}
+        classList={{ 'bg-white': props.on, 'bg-[#c1cbd5]': !props.on }}
       />
     </button>
   )
@@ -1352,6 +1450,50 @@ function SpeedPitchCard(): JSX.Element {
         step={1}
         neutral={0}
       />
+    </Card>
+  )
+}
+
+function EqualizerCard(props: { buffer: AudioBuffer | null; region: { start: number; end: number } | null; onAdjusting: (value: boolean) => void }): JSX.Element {
+  function changeBand(index: number, patch: Partial<EqBand>): void {
+    updateRack({ eq: rack().eq.map((band, i) => i === index ? { ...band, ...patch } : band) })
+  }
+
+  return (
+    <Card
+      title="Parametric EQ"
+      active={rack().eq.some(eqBandActive)}
+      onReset={() => updateRack({ eq: DEFAULT_PROCESSING.eq })}
+    >
+      <EqGraph buffer={props.buffer} region={props.region} onAdjusting={props.onAdjusting} />
+      <For each={['Low', 'Mid', 'High']}>{(name, index) => (
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="w-12">{name}</span>
+          <div class="w-28">
+            <Show when={index() !== 1}>
+              <select aria-label={`${name} filter type`} class="w-full h-8 px-2 bg-[#39434e] rounded"
+                value={rack().eq[index()].filter ?? ''}
+                onChange={event => changeBand(index(), { filter: (event.currentTarget.value || undefined) as EqFilter | undefined })}>
+                <option value="">Bell</option>
+                <option value={index() === 0 ? 'highpass' : 'lowpass'}>
+                  {index() === 0 ? 'High-pass' : 'Low-pass'}
+                </option>
+              </select>
+            </Show>
+          </div>
+          <ValueBox stepper label={`${name} frequency`} value={rack().eq[index()].frequency}
+            onChange={value => changeBand(index(), { frequency: value })}
+            unit="Hz" step={10} precision={0} min={LIMITS.eqFrequency.min} max={LIMITS.eqFrequency.max} />
+          <Show when={!rack().eq[index()].filter}>
+            <ValueBox stepper label={`${name} gain`} value={rack().eq[index()].gainDb}
+              onChange={value => changeBand(index(), { gainDb: value })}
+              unit="dB" step={0.5} precision={1} min={LIMITS.eqGain.min} max={LIMITS.eqGain.max} />
+          </Show>
+          <ValueBox stepper label={`${name} Q`} value={rack().eq[index()].q}
+            onChange={value => changeBand(index(), { q: value })}
+            unit="Q" step={0.1} precision={2} min={LIMITS.eqQ.min} max={LIMITS.eqQ.max} />
+        </div>
+      )}</For>
     </Card>
   )
 }
@@ -1536,7 +1678,7 @@ function LevelCard(props: {
 
       <div
         id="effects-loudness"
-        class="mt-auto pt-2 border-t border-[#1c1d1f] text-md text-[var(--text-muted)] leading-relaxed"
+        class="mt-auto pt-2 border-t border-[#535f6c] text-md text-[var(--text-muted)] leading-relaxed"
       >
         <Show
           when={m()}

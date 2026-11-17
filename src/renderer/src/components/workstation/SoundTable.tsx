@@ -26,6 +26,7 @@ import {
 export interface SoundTableProps {
   results: SoundRow[];
   sourceOnline: boolean;
+  hideRowActions?: boolean;
   selected: number;
   multiSelected: Map<string, SoundRow>;
   multiSelectTotalSize: number;
@@ -58,30 +59,33 @@ export interface SoundTableProps {
 
 const TABLE_GRID = 'grid-cols-[44px_minmax(220px,2fr)_minmax(160px,1.2fr)_105px_95px_115px_100px_76px]';
 
+const TABLE_GRID_WITHOUT_ACTIONS = 'grid-cols-[44px_minmax(220px,2fr)_minmax(160px,1.2fr)_105px_95px_115px_100px]';
+
 function SortIcon(props: { column: SortColumn; sortBy?: SortColumn; sortDir: SortDir }) {
   const isActive = () => props.sortBy === props.column;
   return (
     <Show
       when={isActive()}
       fallback={
-        <ChevronUpIcon size={14} class="opacity-0 group-hover:opacity-30 text-[#8b949e] shrink-0 transition-opacity" />
+        <ChevronUpIcon size={14} class="opacity-0 group-hover:opacity-30 text-[#c1cbd5] shrink-0 transition-opacity" />
       }
     >
       {props.sortDir === 'asc' ? (
-        <ChevronUpIcon size={14} class="text-[#007acc] shrink-0" />
+        <ChevronUpIcon size={14} class="text-[#aac0d3] shrink-0" />
       ) : (
-        <ChevronDownIcon size={14} class="text-[#007acc] shrink-0" />
+        <ChevronDownIcon size={14} class="text-[#aac0d3] shrink-0" />
       )}
     </Show>
   );
 }
 
 export function SoundTable(props: SoundTableProps) {
+  const grid = () => props.hideRowActions ? TABLE_GRID_WITHOUT_ACTIONS : TABLE_GRID;
   return (
-    <div id="sound-table-container" class="flex-1 flex flex-col min-w-0 bg-[#2b2d30] overflow-hidden relative">
+    <div id="sound-table-container" class="flex-1 flex flex-col min-w-0 bg-[#414a55] overflow-hidden relative">
       {/* Multi-Select Floating Notification */}
       <Show when={props.multiSelected.size > 0}>
-        <div id="sound-table-multiselect-bar" class="flex items-center justify-between px-3 py-1.5 bg-[#007acc] text-white text-md font-medium border-b border-[#005f9e] shadow-xs select-none shrink-0">
+        <div id="sound-table-multiselect-bar" class="flex items-center justify-between px-3 py-1.5 bg-[#475d71] text-white text-md font-medium border-b border-[#475d71] shadow-xs select-none shrink-0">
           <div class="flex items-center gap-2">
             <GripVerticalIcon size={14} />
             <span>
@@ -134,14 +138,14 @@ export function SoundTable(props: SoundTableProps) {
       {/* Sound Results Table Header */}
       <div
         id="sound-table-header"
-        class={`grid ${TABLE_GRID} gap-3 px-4 h-10 min-h-[40px] items-center bg-[#26282b] border-b border-[#1c1d1f] text-md font-semibold tracking-wider text-[#8b949e] select-none shrink-0 overflow-y-scroll dcc-scroll [&::-webkit-scrollbar-thumb]:bg-transparent`}
+        class={`grid ${grid()} gap-3 px-4 h-10 min-h-[40px] items-center bg-[#39434e] border-b border-[#535f6c] text-md font-semibold tracking-wider text-[#c1cbd5] select-none shrink-0 overflow-y-scroll dcc-scroll [&::-webkit-scrollbar-thumb]:bg-transparent`}
       >
         <div
           id="th-favorite"
           class="flex items-center justify-center cursor-pointer h-full transition-colors group select-none py-1"
           classList={{
-            'text-[#007acc]': props.sortBy === 'favorite',
-            'hover:text-[#f0f3f6]': props.sortBy !== 'favorite',
+            'text-[#aac0d3]': props.sortBy === 'favorite',
+            'hover:text-[#eff4f8]': props.sortBy !== 'favorite',
           }}
           onClick={() => props.onToggleSort('favorite')}
           title="Sort by favorite"
@@ -156,8 +160,8 @@ export function SoundTable(props: SoundTableProps) {
           id="th-sound-name"
           class="flex items-center gap-1.5 cursor-pointer h-full transition-colors group select-none truncate"
           classList={{
-            'text-[#007acc] font-semibold': props.sortBy === 'filename',
-            'hover:text-[#f0f3f6]': props.sortBy !== 'filename',
+            'text-[#aac0d3] font-semibold': props.sortBy === 'filename',
+            'hover:text-[#eff4f8]': props.sortBy !== 'filename',
           }}
           onClick={() => props.onToggleSort('filename')}
           title="Sort by Sound Name"
@@ -171,8 +175,8 @@ export function SoundTable(props: SoundTableProps) {
           id="th-category"
           class="flex items-center gap-1.5 cursor-pointer h-full transition-colors group select-none truncate"
           classList={{
-            'text-[#007acc] font-semibold': props.sortBy === 'category',
-            'hover:text-[#f0f3f6]': props.sortBy !== 'category',
+            'text-[#aac0d3] font-semibold': props.sortBy === 'category',
+            'hover:text-[#eff4f8]': props.sortBy !== 'category',
           }}
           onClick={() => props.onToggleSort('category')}
           title="Sort by Category"
@@ -186,8 +190,8 @@ export function SoundTable(props: SoundTableProps) {
           id="th-duration"
           class="flex items-center justify-end gap-1.5 cursor-pointer h-full transition-colors group select-none text-right"
           classList={{
-            'text-[#007acc] font-semibold': props.sortBy === 'duration',
-            'hover:text-[#f0f3f6]': props.sortBy !== 'duration',
+            'text-[#aac0d3] font-semibold': props.sortBy === 'duration',
+            'hover:text-[#eff4f8]': props.sortBy !== 'duration',
           }}
           onClick={() => props.onToggleSort('duration')}
           title="Sort by Duration"
@@ -201,8 +205,8 @@ export function SoundTable(props: SoundTableProps) {
           id="th-channels"
           class="flex items-center gap-1.5 cursor-pointer h-full transition-colors group select-none"
           classList={{
-            'text-[#007acc] font-semibold': props.sortBy === 'channels',
-            'hover:text-[#f0f3f6]': props.sortBy !== 'channels',
+            'text-[#aac0d3] font-semibold': props.sortBy === 'channels',
+            'hover:text-[#eff4f8]': props.sortBy !== 'channels',
           }}
           onClick={() => props.onToggleSort('channels')}
           title="Sort by Channels"
@@ -216,8 +220,8 @@ export function SoundTable(props: SoundTableProps) {
           id="th-sample-rate"
           class="flex items-center justify-end gap-1.5 cursor-pointer h-full transition-colors group select-none text-right"
           classList={{
-            'text-[#007acc] font-semibold': props.sortBy === 'sample_rate',
-            'hover:text-[#f0f3f6]': props.sortBy !== 'sample_rate',
+            'text-[#aac0d3] font-semibold': props.sortBy === 'sample_rate',
+            'hover:text-[#eff4f8]': props.sortBy !== 'sample_rate',
           }}
           onClick={() => props.onToggleSort('sample_rate')}
           title="Sort by Sample Rate"
@@ -231,8 +235,8 @@ export function SoundTable(props: SoundTableProps) {
           id="th-filesize"
           class="flex items-center justify-end gap-1.5 cursor-pointer h-full transition-colors group select-none text-right"
           classList={{
-            'text-[#007acc] font-semibold': props.sortBy === 'filesize',
-            'hover:text-[#f0f3f6]': props.sortBy !== 'filesize',
+            'text-[#aac0d3] font-semibold': props.sortBy === 'filesize',
+            'hover:text-[#eff4f8]': props.sortBy !== 'filesize',
           }}
           onClick={() => props.onToggleSort('filesize')}
           title="Sort by File Size"
@@ -242,22 +246,24 @@ export function SoundTable(props: SoundTableProps) {
           <SortIcon column="filesize" sortBy={props.sortBy} sortDir={props.sortDir} />
         </div>
 
-        <div id="th-actions" class="flex items-center justify-center text-[#8b949e] font-medium" title="Actions">
-          <span>Actions</span>
-        </div>
+        <Show when={!props.hideRowActions}>
+          <div id="th-actions" class="flex items-center justify-center text-[#c1cbd5] font-medium" title="Actions">
+            <span>Actions</span>
+          </div>
+        </Show>
       </div>
 
       {/* Sound Results Rows with Infinite Scroll */}
       <div
         id="sound-table-body"
-        class="flex-1 overflow-y-scroll min-h-0 dcc-scroll select-none bg-[#2b2d30]"
+        class="flex-1 overflow-y-scroll min-h-0 dcc-scroll select-none bg-[#414a55]"
         ref={props.listContainerRef}
         onScroll={props.onListScroll}
       >
         <For
           each={props.results}
           fallback={
-            <div id="sound-table-empty-state" class="flex flex-col items-center justify-center p-12 text-[#8b949e] gap-2">
+            <div id="sound-table-empty-state" class="flex flex-col items-center justify-center p-12 text-[#c1cbd5] gap-2">
               <SearchIcon size={24} class="opacity-30" />
               <span class="text-md">No sounds match the current filter</span>
             </div>
@@ -266,11 +272,11 @@ export function SoundTable(props: SoundTableProps) {
           {(row, i) => (
             <div
               id={`sound-row-${i()}`}
-              class={`grid ${TABLE_GRID} gap-3 px-4 h-10 min-h-[40px] items-center border-b border-[#1c1d1f]/60 cursor-pointer text-md transition-colors group even:bg-[#282a2d] odd:bg-[#2b2d30] hover:bg-[#34383d]`}
+              class={`grid ${grid()} gap-3 px-4 h-10 min-h-[40px] items-center border-b border-transparent cursor-pointer text-md transition-colors group even:bg-[#46505b] odd:bg-[#414a55] hover:bg-[#505d6b]`}
               classList={{
-                'bg-[#007acc]/25! hover:bg-[#007acc]/30! text-[#f0f3f6] border-l-4 border-l-[#007acc] border-b-[#007acc]/40 font-medium': i() === props.selected,
-                'bg-[#007acc]/15! border-l-2 border-l-[#007acc]/60': props.multiSelected.has(row.path) && i() !== props.selected,
-                'text-[#8b949e]': i() !== props.selected,
+                'bg-[#aac0d3]/25! hover:bg-[#aac0d3]/30! text-[#eff4f8] shadow-[inset_3px_0_#aac0d3] font-medium': i() === props.selected,
+                'bg-[#aac0d3]/15! shadow-[inset_2px_0_#aac0d3]': props.multiSelected.has(row.path) && i() !== props.selected,
+                'text-[#c1cbd5]': i() !== props.selected,
               }}
               data-idx={i()}
               draggable={props.sourceOnline && !row.missing}
@@ -283,7 +289,7 @@ export function SoundTable(props: SoundTableProps) {
               <div class="flex items-center justify-center">
                 <button
                   type="button"
-                  class="w-7 h-7 min-w-[28px] min-h-[28px] flex items-center justify-center rounded-[3px] text-[#8b949e] hover:text-amber-400 hover:bg-white/10 transition-colors cursor-pointer"
+                  class="w-7 h-7 min-w-[28px] min-h-[28px] flex items-center justify-center rounded-[3px] text-[#c1cbd5] hover:text-amber-400 hover:bg-white/10 transition-colors cursor-pointer"
                   classList={{ 'text-amber-400!': row.favorite }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -296,8 +302,8 @@ export function SoundTable(props: SoundTableProps) {
               </div>
 
               <div class="flex items-center gap-2 truncate">
-                <FileAudioIcon size={14} class="shrink-0 text-[#007acc]" />
-                <span class="truncate font-medium text-[#f0f3f6]">{row.filename}</span>
+                <FileAudioIcon size={14} class="shrink-0 text-[#aac0d3]" />
+                <span class="truncate font-medium text-[#eff4f8]">{row.filename}</span>
                 <Show when={row.missing}><span title="File not seen in the last complete scan">Missing</span></Show>
               </div>
 
@@ -312,7 +318,7 @@ export function SoundTable(props: SoundTableProps) {
                 <Show
                   when={row.category && row.category !== 'Uncategorized'}
                   fallback={
-                    <span class="text-[#8b949e]/40 hover:text-[#8b949e] transition-colors p-1">
+                    <span class="text-[#c1cbd5]/40 hover:text-[#c1cbd5] transition-colors p-1">
                       <TagPlusIcon size={14} />
                     </span>
                   }
@@ -327,53 +333,55 @@ export function SoundTable(props: SoundTableProps) {
                 </Show>
               </div>
 
-              <div class="text-right font-mono text-md text-[#8b949e] tabular-nums truncate group-hover:text-[#c9d1d9]">
+              <div class="text-right font-mono text-md text-[#c1cbd5] tabular-nums truncate group-hover:text-[#c9d1d9]">
                 {props.formatDuration(row.duration)}
               </div>
 
               <div class="flex items-center justify-start truncate">
-                <span class="px-1.5 py-0.5 rounded-[3px] bg-[#1e2022] text-[#8b949e] border border-[#1c1d1f] font-mono text-md group-hover:text-[#c9d1d9]">
+                <span class="px-1.5 py-0.5 rounded-[3px] bg-[#333d48] text-[#c1cbd5] border border-[#535f6c] font-mono text-md group-hover:text-[#c9d1d9]">
                   {row.channels === 1 ? 'Mono' : row.channels === 2 ? 'Stereo' : row.channels ? `${row.channels}ch` : '-'}
                 </span>
               </div>
 
-              <div class="text-right font-mono text-md text-[#8b949e] tabular-nums truncate group-hover:text-[#c9d1d9]">
+              <div class="text-right font-mono text-md text-[#c1cbd5] tabular-nums truncate group-hover:text-[#c9d1d9]">
                 {row.sample_rate ? `${row.sample_rate} Hz` : '-'}
               </div>
 
-              <div class="text-right font-mono text-md text-[#8b949e] tabular-nums truncate group-hover:text-[#c9d1d9]">
+              <div class="text-right font-mono text-md text-[#c1cbd5] tabular-nums truncate group-hover:text-[#c9d1d9]">
                 {props.formatSize(row.filesize)}
               </div>
 
-              <div class="flex items-center justify-center gap-1.5">
-                <IconButton
-                  size="xs"
-                  onClick={(e) => props.onRevealRow(row, e)}
-                  tooltip="Reveal in file manager"
-                >
-                  <FolderIcon size={14} />
-                </IconButton>
-                <IconButton
-                  size="xs"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onExportRow(row, e);
-                  }}
-                  tooltip="Export this sound"
-                >
-                  <DownloadIcon size={14} />
-                </IconButton>
-              </div>
+              <Show when={!props.hideRowActions}>
+                <div class="flex items-center justify-center gap-1.5">
+                  <IconButton
+                    size="xs"
+                    onClick={(e) => props.onRevealRow(row, e)}
+                    tooltip="Reveal in file manager"
+                  >
+                    <FolderIcon size={14} />
+                  </IconButton>
+                  <IconButton
+                    size="xs"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onExportRow(row, e);
+                    }}
+                    tooltip="Export this sound"
+                  >
+                    <DownloadIcon size={14} />
+                  </IconButton>
+                </div>
+              </Show>
             </div>
           )}
         </For>
 
         {/* Infinite Scroll Footer */}
         <Show when={props.results.length > 0}>
-          <div id="sound-table-footer" class="py-3 px-4 flex items-center justify-center text-md text-[#8b949e] border-t border-[#1c1d1f]">
+          <div id="sound-table-footer" class="py-3 px-4 flex items-center justify-center text-md text-[#c1cbd5] border-t border-[#535f6c]">
             <Show when={props.loadingMore}>
               <div id="sound-table-loading-more" class="flex items-center gap-2">
-                <RefreshCwIcon size={14} class="animate-spin text-[#007acc]" />
+                <RefreshCwIcon size={14} class="animate-spin text-[#aac0d3]" />
                 <span>Loading more sounds…</span>
               </div>
             </Show>
@@ -383,7 +391,7 @@ export function SoundTable(props: SoundTableProps) {
               </Button>
             </Show>
             <Show when={!props.loadingMore && !props.hasMore && props.results.length > 50}>
-              <span id="sound-table-all-loaded" class="font-mono text-md text-[#8b949e]">All {props.results.length} sounds loaded</span>
+              <span id="sound-table-all-loaded" class="font-mono text-md text-[#c1cbd5]">All {props.results.length} sounds loaded</span>
             </Show>
           </div>
         </Show>

@@ -1,5 +1,6 @@
 import { createSignal, createEffect, onCleanup, For, Show } from 'solid-js';
 import type { ExportFormat, BitDepth, NamingMode, ExportBatchFileResult, ProcessingSettings } from '../../../preload/index';
+import { PROJECT_SAMPLE_RATES, type ProjectSettings } from '../../../shared/projects';
 import { describeEffects, suffixFor, withoutFades } from '../../../shared/processing';
 import { presetSettings, presets } from '../processingStore';
 import { Modal } from './ui/Modal';
@@ -22,7 +23,7 @@ import {
   Scissors,
 } from 'lucide-solid';
 
-const SAMPLE_RATES = [8000, 11025, 16000, 22050, 32000, 44100, 48000, 96000];
+const SAMPLE_RATES = [8000, 11025, 16000, 22050, 32000, ...PROJECT_SAMPLE_RATES];
 const BIT_DEPTHS: BitDepth[] = [16, 24, 32];
 
 const OGG_BITRATES = [
@@ -90,6 +91,7 @@ export default function ExportModal(props: {
   files: ExportFile[];
   // Effects set up in the Effects window; pre-selected, but the user can change them.
   processing?: ProcessingSettings;
+  project?: ProjectSettings;
   onClose: () => void;
 }) {
   // 'none', 'window' (the Effects window's settings) or a preset id.
@@ -102,12 +104,14 @@ export default function ExportModal(props: {
   const [naming, setNaming] = createSignal<NamingMode>(initialDefaults.naming);
   const [baseName, setBaseName] = createSignal('sound');
   const [exporting, setExporting] = createSignal(false);
+  const [exportError, setExportError] = createSignal('');
   const [progress, setProgress] = createSignal<{ done: number; total: number } | null>(null);
   const [results, setResults] = createSignal<ExportBatchFileResult[] | null>(null);
   const [destFolder, setDestFolder] = createSignal<string | null>(null);
   const [activePreset, setActivePreset] = createSignal<'cd' | 'game' | 'web' | null>(null);
 
   createEffect(() => {
+    if (props.project) return;
     saveExportDefaults({
       format: format(),
       sampleRate: sampleRate(),
@@ -119,8 +123,15 @@ export default function ExportModal(props: {
 
   createEffect(() => {
     if (props.open) {
+      const project = props.project;
+      if (project) {
+        setFormat(project.format);
+        setSampleRate(project.sampleRate);
+        setBitDepth(project.bitDepth);
+      }
       setEffectsChoice(props.processing ? 'window' : 'none');
       setExporting(false);
+      setExportError('');
       setProgress(null);
       setResults(null);
       setDestFolder(null);
@@ -221,6 +232,7 @@ export default function ExportModal(props: {
   async function runExport(): Promise<void> {
     if (exporting() || props.files.length === 0) return;
     setExporting(true);
+    setExportError('');
     setResults(null);
     setProgress(null);
     try {
@@ -246,6 +258,9 @@ export default function ExportModal(props: {
       }
       setResults(result.results);
       setDestFolder(result.destFolder ?? null);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setExportError(message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
     } finally {
       setExporting(false);
     }
@@ -617,7 +632,7 @@ export default function ExportModal(props: {
 
           {/* Progress Bar when exporting */}
           <Show when={exporting() && progress()}>
-            <div class="p-3 bg-[#1e2022] border border-[#007acc] rounded-[3px] shadow-lg">
+            <div class="p-3 bg-[#333d48] border border-[#aac0d3] rounded-[3px] shadow-lg">
               <ProgressBar
                 value={Math.round((progress()!.done / Math.max(1, progress()!.total)) * 100)}
                 label="Exporting batch audio..."
@@ -626,6 +641,9 @@ export default function ExportModal(props: {
             </div>
           </Show>
         </div>
+      </Show>
+      <Show when={exportError()}>
+        <p role="alert" class="px-4 py-2 text-red-300">{exportError()}</p>
       </Show>
     </Modal>
   );

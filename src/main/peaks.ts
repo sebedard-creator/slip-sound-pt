@@ -5,13 +5,13 @@
 import { app } from 'electron'
 import { type ChildProcess, spawn } from 'child_process'
 import { createHash } from 'crypto'
-import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { getFfmpegPath } from './export'
 
-export const PEAK_BUCKETS = 1000
+export const PEAK_BUCKETS = 16000
 // Frames per fine block while streaming; blocks are merged into buckets at the end.
-const BLOCK = 256
+const MAX_BLOCKS = 65536
 const CACHE_LIMIT_BYTES = 100 * 1024 * 1024
 
 export interface WaveformPeaks {
@@ -24,6 +24,7 @@ export interface WaveformPeaks {
 // Collects per-block maxima from interleaved float32 chunks of any size.
 export class PeakAccumulator {
   private blocks: number[] = []
+  private blockSize = 16
   private current = 0
   private inBlock = 0
   private carry = Buffer.alloc(0)
@@ -45,16 +46,24 @@ export class PeakAccumulator {
         if (v > this.current) this.current = v
       }
       this.frames++
-      if (++this.inBlock === BLOCK) {
+      if (++this.inBlock === this.blockSize) {
         this.blocks.push(this.current)
         this.current = 0
         this.inBlock = 0
+        if (this.blocks.length === MAX_BLOCKS) {
+          // Keep long recordings bounded while preserving the maxima already read.
+          for (let i = 0; i < MAX_BLOCKS / 2; i++) {
+            this.blocks[i] = Math.max(this.blocks[2 * i], this.blocks[2 * i + 1])
+          }
+          this.blocks.length = MAX_BLOCKS / 2
+          this.blockSize *= 2
+        }
       }
     }
     this.carry = Buffer.from(buf.subarray(usable))
   }
 
-  finish(buckets: number): Float32Array {
+  finish(buckets = Math.min(PEAK_BUCKETS, Math.ceil(this.frames / this.blockSize))): Float32Array {
     if (this.inBlock > 0) this.blocks.push(this.current)
     const out = new Float32Array(buckets)
     const n = this.blocks.length
@@ -80,7 +89,7 @@ function cacheKey(path: string): string | null {
   try {
     const st = statSync(path)
     return createHash('sha1')
-      .update(`v2\0${path}\0${st.mtimeMs}\0${st.size}\0${PEAK_BUCKETS}`)
+      .update(`v3\0${path}\0${st.mtimeMs}\0${st.size}\0${PEAK_BUCKETS}`)
       .digest('hex')
   } catch {
     return null
@@ -94,28 +103,90 @@ export function inputSampleRate(stderr: string): number | null {
   return m ? parseInt(m[1], 10) : null
 }
 
-// The renderer only ever shows one sound; a new request cancels the old one so
-// arrowing through a list of long files doesn't pile up decoders.
-let active: { path: string; proc: ChildProcess; done: Promise<WaveformPeaks> } | null = null
+// Preview requests can cancel each other. Catalog preparation has its own decoder.
+type Decode = { path: string; proc: ChildProcess; done: Promise<WaveformPeaks> }
+let active: Decode | null = null
+let preparing: Decode | null = null
 
-export function getWaveformPeaks(path: string): Promise<WaveformPeaks> {
-  const key = cacheKey(path)
-  if (!key) return Promise.reject(new Error('File not found'))
-  const file = join(cacheDir(), `${key}.bin`)
+function preparedDir(): string {
+  const dir = join(app.getPath('userData'), 'cache', 'prepared-peaks')
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+function readPeaks(file: string): WaveformPeaks | undefined {
   try {
     const raw = readFileSync(file)
+    if (raw.length <= 8 || (raw.length - 8) % 4 !== 0) return
     const duration = raw.readDoubleLE(0)
-    const peaks = new Float32Array(
-      raw.buffer.slice(raw.byteOffset + 8, raw.byteOffset + raw.length)
-    )
-    return Promise.resolve({ peaks, duration: duration >= 0 ? duration : null })
+    const peaks = new Float32Array(raw.buffer.slice(raw.byteOffset + 8, raw.byteOffset + raw.length))
+    return { peaks, duration: duration >= 0 ? duration : null }
   } catch {
-    // not cached yet
+    return
   }
+}
 
-  if (active && active.path === path) return active.done
-  if (active) active.proc.kill()
+export async function getWaveformPeaks(path: string): Promise<WaveformPeaks> {
+  const key = cacheKey(path)
+  if (!key) throw new Error('File not found')
+  const file = join(cacheDir(), `${key}.bin`)
+  const cached = readPeaks(join(preparedDir(), `${key}.bin`)) ?? readPeaks(file)
+  if (cached) return cached
+  if (active?.path === path) return active.done
+  if (preparing?.path === path) {
+    try {
+      return await preparing.done
+    } catch {
+      return getWaveformPeaks(path)
+    }
+  }
+  active?.proc.kill()
+  return decodePeaks(path, file, false)
+}
 
+export async function prepareWaveform(path: string, signal: AbortSignal): Promise<void> {
+  if (active && !signal.aborted) {
+    let stopWaiting!: () => void
+    const stopped = new Promise<void>(resolve => { stopWaiting = resolve })
+    signal.addEventListener('abort', stopWaiting, { once: true })
+    try {
+      while (active && !signal.aborted) {
+        await Promise.race([active.done.catch(() => undefined), stopped])
+      }
+    } finally {
+      signal.removeEventListener('abort', stopWaiting)
+    }
+  }
+  if (signal.aborted) return
+  const key = cacheKey(path)
+  if (!key) throw new Error('File not found')
+  const file = join(preparedDir(), `${key}.bin`)
+  if (existsSync(file)) return
+  const temporary = join(cacheDir(), `${key}.bin`)
+  if (readPeaks(temporary)) {
+    publishPeaks(file, staging => copyFileSync(temporary, staging))
+    return
+  }
+  const stop = () => preparing?.proc.kill()
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    await decodePeaks(path, file, true)
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
+
+function publishPeaks(file: string, write: (staging: string) => void): void {
+  const staging = file + '.tmp'
+  try {
+    write(staging)
+    renameSync(staging, file)
+  } finally {
+    if (existsSync(staging)) unlinkSync(staging)
+  }
+}
+
+function decodePeaks(path: string, file: string, persistent: boolean): Promise<WaveformPeaks> {
   const bin = getFfmpegPath()
   if (!bin) return Promise.reject(new Error('ffmpeg binary not found'))
   // Always two channels, so the frame layout never depends on header parsing
@@ -135,26 +206,30 @@ export function getWaveformPeaks(path: string): Promise<WaveformPeaks> {
     proc.on('error', reject)
     proc.on('close', (code, signal) => {
       if (active?.proc === proc) active = null
+      if (preparing?.proc === proc) preparing = null
       if (signal) return reject(new Error('cancelled'))
       if (code !== 0) {
         const lines = stderr.trim().split('\n')
         const msg = lines.filter((l) => /error|invalid|no such/i.test(l)).pop() ?? lines.pop()
         return reject(new Error(msg || `ffmpeg exited ${code}`))
       }
-      const peaks = acc.finish(PEAK_BUCKETS)
+      const peaks = acc.finish()
       const rate = inputSampleRate(stderr)
       const duration = rate ? acc.frames / rate : null
       try {
         const head = Buffer.alloc(8)
         head.writeDoubleLE(duration ?? -1, 0)
-        writeFileSync(file, Buffer.concat([head, Buffer.from(peaks.buffer)]))
-      } catch {
-        // cache is best-effort
+        const bytes = Buffer.concat([head, Buffer.from(peaks.buffer)])
+        if (persistent) publishPeaks(file, staging => writeFileSync(staging, bytes))
+        else writeFileSync(file, bytes)
+      } catch (error) {
+        if (persistent) return reject(error)
       }
       resolve({ peaks, duration })
     })
   })
-  active = { path, proc, done }
+  if (persistent) preparing = { path, proc, done }
+  else active = { path, proc, done }
   return done
 }
 

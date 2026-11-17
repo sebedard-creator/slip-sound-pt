@@ -18,6 +18,20 @@ export async function sourceIdentity(root: string): Promise<{ key: string; devic
   return { key: `${info.dev}:${info.ino}:${info.birthtimeNs}`, device: info.dev }
 }
 
+export function sameSourceIdentity(left: string, right: string): boolean {
+  if (left === right) return true
+  if (process.platform !== 'darwin') return false
+
+  const pattern = /^(\d+:\d+:)(-?\d+)$/
+  const a = pattern.exec(left)
+  const b = pattern.exec(right)
+  if (!a || !b || a[1] !== b[1]) return false
+
+  // macOS runtimes can round the same APFS birth time by a fraction of a microsecond.
+  const difference = BigInt(a[2]) - BigInt(b[2])
+  return difference > -1000n && difference < 1000n
+}
+
 export async function reindexFolder(
   db: DatabaseSync,
   root: string,
@@ -30,7 +44,7 @@ export async function reindexFolder(
   const version = METADATA_VERSION * 2 + Number(autoCategorizationEnabled)
   const identify = async (): Promise<boolean> => {
     try {
-      return (await sourceIdentity(root)).key === identity.key
+      return sameSourceIdentity((await sourceIdentity(root)).key, identity.key)
     } catch {
       return false
     }
@@ -41,7 +55,7 @@ export async function reindexFolder(
   } catch {
     return { fileCount: 0, durationMs: Date.now() - start, complete: false, errors: 1 }
   }
-  if (expectedIdentity && identity.key !== expectedIdentity) {
+  if (expectedIdentity && !sameSourceIdentity(identity.key, expectedIdentity)) {
     return { fileCount: 0, durationMs: Date.now() - start, complete: false, errors: 1 }
   }
 

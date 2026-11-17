@@ -1,3 +1,5 @@
+import type { ProjectList, ProjectSettings, SoundProject } from '../shared/projects'
+import type { WebSoundPage, WebSoundSource } from '../shared/webSounds'
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type {
@@ -8,6 +10,7 @@ import type {
   ProcessingSettings
 } from '../shared/processing'
 
+import type { ProToolsPlacement, ProToolsTarget, ProToolsTransfer, ProToolsTransferRequest, QuickSpotRequest } from '../shared/proTools'
 import type { CatalogEntry, CatalogView, MediaMetadata, ScanResult } from '../shared/catalog'
 import type { FolderNode } from '../shared/folders'
 
@@ -157,6 +160,12 @@ export interface McpStatus {
 const api = {
   pickAndOpenFolder: (): Promise<CatalogView | null> =>
     ipcRenderer.invoke('folder:pick-and-open'),
+  listProjects: (): Promise<ProjectList> => ipcRenderer.invoke('projects:list'),
+  pickProjectFolder: (destination: boolean): Promise<string | null> => ipcRenderer.invoke('projects:pick-folder', destination),
+  pickProjectSession: (): Promise<string | null> => ipcRenderer.invoke('projects:pick-session'),
+  openProject: (id?: string, settings?: ProjectSettings): Promise<{ project: SoundProject; catalog: CatalogView }> =>
+    ipcRenderer.invoke('projects:open', id, settings),
+  leaveProject: (): Promise<void> => ipcRenderer.invoke('projects:leave'),
   openFolder: (folder: string): Promise<CatalogView> =>
     ipcRenderer.invoke('folder:open', folder),
   getRecentFolders: (): Promise<RecentEntry[]> => ipcRenderer.invoke('folder:recent'),
@@ -195,6 +204,14 @@ const api = {
   // Waveform overview (max amplitude per bucket), computed and cached by the main process.
   getWaveformPeaks: (path: string): Promise<{ peaks: Float32Array; duration: number | null }> =>
     ipcRenderer.invoke('waveform:peaks', path),
+  prepareCatalogWaveforms: (): Promise<{ done: number; failed: number; stopped: boolean }> =>
+    ipcRenderer.invoke('waveform:prepare-catalog'),
+  stopWaveformPreparation: (): Promise<void> => ipcRenderer.invoke('waveform:stop-preparation'),
+  onWaveformPreparationProgress: (callback: (progress: { done: number; total: number; failed: number }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, progress: Parameters<typeof callback>[0]) => callback(progress)
+    ipcRenderer.on('waveform:preparation-progress', listener)
+    return () => ipcRenderer.removeListener('waveform:preparation-progress', listener)
+  },
   toggleFavorite: (path: string): Promise<boolean> => ipcRenderer.invoke('sounds:toggle-favorite', path),
   setFavorites: (paths: string[], favorite: boolean): Promise<void> =>
     ipcRenderer.invoke('sounds:set-favorites', paths, favorite),
@@ -204,6 +221,9 @@ const api = {
     ipcRenderer.invoke('sounds:set-categories', paths, category, subcategory),
   clearCategory: (path: string): Promise<void> => ipcRenderer.invoke('sounds:clear-category', path),
   clearCategories: (paths: string[]): Promise<void> => ipcRenderer.invoke('sounds:clear-categories', paths),
+  searchWebSounds: (source: WebSoundSource, query: string, includeBy: boolean, page: number): Promise<WebSoundPage> =>
+    ipcRenderer.invoke('web-sounds:search', source, query, includeBy, page),
+  openWebSound: (url: string): Promise<void> => ipcRenderer.invoke('web-sounds:open', url),
   revealInFolder: (path: string): void => ipcRenderer.send('shell:reveal', path),
   audioUrl: (filePath: string): string => {
     // Normalize Windows backslashes to '/' before splitting into segments —
@@ -220,6 +240,21 @@ const api = {
       .map((seg) => encodeURIComponent(seg))
       .join('/')
     return `sound-file://local/${encoded}`
+  },
+  prepareProTools: (request: ProToolsTransferRequest): Promise<ProToolsTransfer | null> =>
+    ipcRenderer.invoke('protools:prepare', request),
+  proToolsSpotAvailable: (): Promise<boolean> => ipcRenderer.invoke('protools:spot-available'),
+  proToolsSpotTarget: (): Promise<ProToolsTarget> => ipcRenderer.invoke('protools:spot-target'),
+  quickSpotProTools: (request: QuickSpotRequest, token: string): Promise<ProToolsPlacement> =>
+    ipcRenderer.invoke('protools:quick-spot', request, token),
+  spotProToolsTransfer: (id: string): Promise<{ message?: string; error?: string; retryable: boolean }> =>
+    ipcRenderer.invoke('protools:spot', id),
+  revealProToolsTransfer: (id: string): Promise<string> => ipcRenderer.invoke('protools:reveal', id),
+  dragProToolsTransfer: (id: string): void => ipcRenderer.send('protools:drag', id),
+  onProToolsDragError: (callback: (message: string) => void): (() => void) => {
+    const listener = (_event: unknown, message: string): void => callback(message)
+    ipcRenderer.on('protools:drag-error', listener)
+    return () => ipcRenderer.removeListener('protools:drag-error', listener)
   },
   exportBatch: (params: ExportBatchParams): Promise<ExportBatchResult> =>
     ipcRenderer.invoke('sounds:export-batch', params),

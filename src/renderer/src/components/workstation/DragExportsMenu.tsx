@@ -67,15 +67,15 @@ export function DragExportsMenu(): JSX.Element {
   }
 
   const itemClass =
-    'w-full px-3 py-1.5 flex items-center gap-2 text-left text-[#f0f3f6] hover:bg-[#007acc] hover:text-white transition-colors cursor-pointer'
+    'w-full px-3 py-1.5 flex items-center gap-2 text-left text-[#eff4f8] hover:bg-[#aac0d3] hover:text-[#212a33] transition-colors cursor-pointer'
 
   return (
     <div class="relative" ref={root}>
       <button
         id="status-bar-drag-exports-btn"
         type="button"
-        class="h-7 min-h-[28px] px-2.5 rounded-[3px] border text-md flex items-center gap-1.5 font-medium transition-colors cursor-pointer bg-[#1e2022] border-[#1c1d1f] text-[#8b949e] hover:text-[#f0f3f6] hover:bg-[#32353a]"
-        classList={{ 'text-[#f0f3f6] bg-[#32353a]': open() }}
+        class="h-7 min-h-[28px] px-2.5 rounded-[3px] border text-md flex items-center gap-1.5 font-medium transition-colors cursor-pointer bg-[#333d48] border-[#535f6c] text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-[#4a5562]"
+        classList={{ 'text-[#eff4f8] bg-[#4a5562]': open() }}
         onClick={() => void toggle()}
         title="Where dragged-out sounds are saved"
       >
@@ -88,16 +88,16 @@ export function DragExportsMenu(): JSX.Element {
         {(i) => (
           <div
             id="drag-exports-menu"
-            class="absolute right-0 bottom-full mb-1.5 w-[420px] bg-[#26282b] border border-[#1c1d1f] rounded-[3px] shadow-2xl z-50 py-1.5 text-md text-[#f0f3f6]"
+            class="absolute right-0 bottom-full mb-1.5 w-[420px] bg-[#39434e] border border-[#535f6c] rounded-[3px] shadow-2xl z-50 py-1.5 text-md text-[#eff4f8]"
           >
-            <div class="px-3 pb-2 border-b border-[#1c1d1f] flex flex-col gap-1">
-              <div class="flex items-center justify-between text-[#8b949e]">
+            <div class="px-3 pb-2 border-b border-[#535f6c] flex flex-col gap-1">
+              <div class="flex items-center justify-between text-[#c1cbd5]">
                 <span>Drag export folder{i().isDefault ? ' (default)' : ''}</span>
                 <span class="font-mono">
                   {i().count} files · {formatBytes(i().bytes)}
                 </span>
               </div>
-              <div class="font-mono text-[#f0f3f6] break-all">{i().folder}</div>
+              <div class="font-mono text-[#eff4f8] break-all">{i().folder}</div>
               <Show when={i().fellBack}>
                 <div class="text-amber-300">
                   Your chosen folder isn't available, so the default is used for now.
@@ -105,11 +105,11 @@ export function DragExportsMenu(): JSX.Element {
               </Show>
             </div>
 
-            <div class="max-h-64 overflow-y-auto dcc-scroll py-1 border-b border-[#1c1d1f]">
+            <div class="max-h-64 overflow-y-auto dcc-scroll py-1 border-b border-[#535f6c]">
               <Show
                 when={i().recent.length > 0}
                 fallback={
-                  <div class="px-3 py-3 text-[#8b949e]">
+                  <div class="px-3 py-3 text-[#c1cbd5]">
                     Nothing dragged out yet. Region and processed drags are saved here so editing
                     projects never lose them.
                   </div>
@@ -135,8 +135,8 @@ export function DragExportsMenu(): JSX.Element {
               </Show>
             </div>
 
-            <div class="px-3 py-2 flex items-center justify-between border-b border-[#1c1d1f]">
-              <span class="text-[#8b949e]">Drag format (WAV)</span>
+            <div class="px-3 py-2 flex items-center justify-between border-b border-[#535f6c]">
+              <span class="text-[#c1cbd5]">Drag format (WAV)</span>
               <SegmentedControl
                 id="drag-bit-depth"
                 size="xs"

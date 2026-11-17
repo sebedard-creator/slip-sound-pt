@@ -161,6 +161,34 @@ describe('processing with real ffmpeg', () => {
     expect(peak(x.subarray(x.length / 2 - 2400, x.length / 2 + 2400))).toBeCloseTo(0.5, 2)
   })
 
+  it('boosts the selected EQ frequency without changing duration or channel layout', async () => {
+    const source = generate('eq-stereo.wav', '0.1*sin(2*PI*1000*t)|0.1*sin(2*PI*8000*t)', 1)
+    const eq = DEFAULT_PROCESSING.eq.map(band => band.frequency === 1000 ? { ...band, gainDb: 12, q: 4 } : band)
+    const input = readWav(source)
+    const output = await render(source, { eq })
+    expect(output.channels).toBe(2)
+    expect(seconds(output)).toBe(seconds(input))
+    const gain = (channel: number): number =>
+      20 * Math.log10(rms(output.data[channel].subarray(4800)) / rms(input.data[channel].subarray(4800)))
+    expect(gain(0)).toBeCloseTo(12, 1)
+    expect(Math.abs(gain(1))).toBeLessThan(0.1)
+  })
+
+  it('applies high-pass and low-pass bands even at zero gain', async () => {
+    const source = generate('eq-pass.wav', '0.1*sin(2*PI*100*t)|0.1*sin(2*PI*8000*t)', 1)
+    const input = readWav(source)
+    for (const filter of ['highpass', 'lowpass'] as const) {
+      const index = filter === 'highpass' ? 0 : 2
+      const eq = DEFAULT_PROCESSING.eq.map((band, i) => i === index
+        ? { ...band, filter, frequency: 1000, q: 0.71 }
+        : band)
+      const output = await render(source, { eq })
+      const cut = index === 0 ? 0 : 1
+      expect(rms(output.data[cut].subarray(4800))).toBeLessThan(rms(input.data[cut]) * 0.03)
+      expect(rms(output.data[1 - cut].subarray(4800))).toBeCloseTo(rms(input.data[1 - cut]), 3)
+    }
+  })
+
   it('applies plain gain', async () => {
     const w = await render(tone, { gainDb: -6 })
     expect(peak(w.data[0])).toBeCloseTo(0.5 * Math.pow(10, -6 / 20), 2)

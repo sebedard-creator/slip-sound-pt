@@ -5,7 +5,7 @@ import { join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { CatalogEntry, CatalogView } from '../shared/catalog'
 import { countSounds, openDatabase } from './db'
-import { sourceIdentity } from './indexer'
+import { sameSourceIdentity, sourceIdentity } from './indexer'
 
 interface Source {
   folder: string
@@ -82,7 +82,7 @@ export async function catalogOnline(source: Source): Promise<boolean> {
   if (!probe) {
     probe = access(source.folder, constants.R_OK | constants.X_OK)
       .then(() => sourceIdentity(source.folder))
-      .then(identity => identity.key === source.identity, () => false)
+      .then(identity => sameSourceIdentity(identity.key, source.identity), () => false)
       .finally(() => probes.delete(source))
     probes.set(source, probe)
   }

@@ -5,3 +5,60 @@ out
 .eslintcache
 *.log*
 */settings.local.json
+# Build outputs and local toolchains
+/out-*/
+/dist-*/
+/node_modules/
+/toolchain/
+/work/
+/outputs/
+/ffmpeg-build/
+/installer-stage/
+*.tsbuildinfo
+*.dmg
+*.pkg
+*.app/
+*.zip
+*.tar.gz
+*.tar.xz
+
+# Local settings, profiles, catalogues and caches
+.env
+.env.*
+!.env.example
+.npmrc
+*.local
+profile/
+profiles/
+cache/
+.venv/
+venv/
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+prefs.json
+__pycache__/
+
+# Audio media, DAW sessions and export folders
+*.wav
+*.bwf
+*.aif
+*.aiff
+*.flac
+*.mp3
+*.m4a
+*.ogg
+*.ptx
+*.ptf
+Audio Files/
+Session File Backups/
+Drag Exports/
+
+# Credentials and signing materials
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+*.envrc

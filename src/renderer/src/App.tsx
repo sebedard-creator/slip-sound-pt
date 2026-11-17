@@ -1,8 +1,11 @@
+import WebSoundSearch from './components/WebSoundSearch'
 import { createSignal, createEffect, For, Show, onCleanup, onMount } from 'solid-js'
 import type { SoundRow, CatalogView, RecentEntry, CategoryFacet, SearchParams, SortColumn, SortDir, SoundState } from '../../preload/index'
 import WaveformPreview, { WaveformApi } from './components/WaveformPreview'
 import HelpModal from './components/HelpModal'
 import SettingsModal from './components/SettingsModal'
+import ProToolsModal from './components/ProToolsModal'
+import type { QuickSpotRequest, TransferRegion } from '../../shared/proTools'
 import ExportModal, { ExportFile } from './components/ExportModal'
 import CategoryModal from './components/CategoryModal'
 import SlicerModal from './components/SlicerModal'
@@ -14,9 +17,12 @@ import { ThemeProvider } from './themes/context'
 import { WorkstationMenuBar } from './components/workstation/WorkstationMenuBar'
 import { SoundTable } from './components/workstation/SoundTable'
 import { WorkstationStatusBar } from './components/workstation/WorkstationStatusBar'
+import { ProjectEditor, Projects } from './components/workstation/Projects'
+import type { ProjectList, ProjectSettings, SoundProject } from '../../shared/projects'
 import { WelcomeScreen } from './components/workstation/WelcomeScreen'
 import { ScanningOverlay } from './components/workstation/ScanningOverlay'
 import { ToastContainer, showToast } from './components/ui/Toast'
+import { SearchInput } from './components/ui/SearchInput'
 import { ContextMenu, type MenuItem } from './components/ui/ContextMenu'
 import {
   Copy,
@@ -32,10 +38,9 @@ import {
   TagX
 } from 'lucide-solid'
 import { clearHistory, recordEdit, redo, redoLabel, undo, undoLabel } from './libraryHistory'
-import { initProcessing } from './processingStore'
+import { applyPreset, initProcessing, presets, resetRack } from './processingStore'
 import type { ProcessingSettings } from '../../shared/processing'
 import type { FolderNode } from '../../shared/folders'
-import appIcon from '../assets/app-icon.png'
 
 function formatDuration(d?: number | null): string {
   if (d === null || d === undefined) return '-'
@@ -73,6 +78,8 @@ function MainWorkstation() {
   const [results, setResults] = createSignal<SoundRow[]>([])
   const [selected, setSelected] = createSignal(0)
   const [multiSelected, setMultiSelected] = createSignal<Map<string, SoundRow>>(new Map())
+  const [preparingWaveforms, setPreparingWaveforms] = createSignal(false)
+  const [waveformProgress, setWaveformProgress] = createSignal({ done: 0, total: 0, failed: 0 })
   const [reindexing, setReindexing] = createSignal(false)
   const [progress, setProgress] = createSignal<{ done: number; total: number } | null>(null)
   const [showHelp, setShowHelp] = createSignal(false)
@@ -90,6 +97,19 @@ function MainWorkstation() {
   const [countPending, setCountPending] = createSignal(false)
   const [hasMore, setHasMore] = createSignal(false)
   const [loadingMore, setLoadingMore] = createSignal(false)
+  const [projectHome, setProjectHome] = createSignal(true)
+  const [projectList, setProjectList] = createSignal<ProjectList>({ projects: [] })
+  const [activeProject, setActiveProject] = createSignal<SoundProject>()
+  const [projectEditor, setProjectEditor] = createSignal<{ project: SoundProject | null }>()
+  const [webSearch, setWebSearch] = createSignal(false)
+  const [proToolsClip, setProToolsClip] = createSignal<{ row: SoundRow; region: TransferRegion | null } | null>(null)
+  const [directSpotAvailable, setDirectSpotAvailable] = createSignal(false)
+  const [directSpotBusy, setDirectSpotBusy] = createSignal(false)
+  const [directSpotError, setDirectSpotError] = createSignal('')
+  let uncertainSpot: { sourcePath: string; token: string } | undefined
+  onMount(() => {
+    void window.api.proToolsSpotAvailable().then(setDirectSpotAvailable).catch(console.error)
+  })
   const [exportModalOpen, setExportModalOpen] = createSignal(false)
   const [exportFiles, setExportFiles] = createSignal<ExportFile[]>([])
   // Effects chosen in the Effects window for this export (pre-selected in the dialog).
@@ -171,7 +191,8 @@ function MainWorkstation() {
   let searchInput: HTMLInputElement | undefined
 
   onMount(() => {
-    void changeCatalog(async () => await window.api.getCurrentFolder() ?? await window.api.openLastFolder())
+    void refreshRecent().catch(reportCatalogError)
+    void refreshProjects().catch(reportCatalogError)
     let checking = false
     const availability = setInterval(async () => {
       const current = folder()
@@ -189,6 +210,8 @@ function MainWorkstation() {
       }
     }, 5000)
     onCleanup(() => clearInterval(availability))
+
+    onCleanup(window.api.onWaveformPreparationProgress(setWaveformProgress))
 
     onCleanup(
       window.api.onReindexStart(() => {
@@ -308,6 +331,7 @@ function MainWorkstation() {
           setLoopRow(null)
           setEffectsItems([])
           setExportModalOpen(false)
+          setProToolsClip(null)
           setCategoryModalRows([])
         }
         setFolder(result)
@@ -323,12 +347,66 @@ function MainWorkstation() {
     }
   }
 
-  const pickFolder = (): Promise<void> => changeCatalog(window.api.pickAndOpenFolder)
-  const openRecent = (path: string): Promise<void> => changeCatalog(() => window.api.openFolder(path))
+  async function refreshProjects(): Promise<void> {
+    const state = await window.api.listProjects()
+    setProjectList(state)
+  }
+
+  function openProject(id?: string, settings?: ProjectSettings): Promise<void> {
+    return changeCatalog(async () => {
+      const { project: opened, catalog } = await window.api.openProject(id, settings)
+      setActiveProject(opened)
+      setProjectList(previous => ({
+        projects: [opened, ...previous.projects.filter(item => item.id !== opened.id)],
+        lastId: opened.id
+      }))
+      const preset = presets().find(item => item.id === opened.presetId)
+      if (preset) applyPreset(preset)
+      else resetRack()
+      setProjectEditor(undefined)
+      setProjectHome(false)
+      setWebSearch(false)
+      return catalog
+    })
+  }
+
+  function browseCatalog(open: () => Promise<CatalogView | null>): Promise<void> {
+    return changeCatalog(async () => {
+      const catalog = await open()
+      if (catalog && projectHome()) {
+        await window.api.leaveProject()
+        if (activeProject()) resetRack()
+        setActiveProject(undefined)
+        setProjectHome(false)
+      }
+      return catalog
+    })
+  }
+
+  const pickFolder = (): Promise<void> => browseCatalog(window.api.pickAndOpenFolder)
+  const openRecent = (path: string): Promise<void> => browseCatalog(() => window.api.openFolder(path))
 
   async function removeRecent(f: string, e: MouseEvent): Promise<void> {
     e.stopPropagation()
     setRecent(await window.api.removeRecentFolder(f))
+  }
+
+  async function prepareAllWaveforms(): Promise<void> {
+    if (!folder()?.online || preparingWaveforms() || reindexing() || openingCatalog()) return
+    setWaveformProgress({ done: 0, total: 0, failed: 0 })
+    setPreparingWaveforms(true)
+    try {
+      const result = await window.api.prepareCatalogWaveforms()
+      showToast({
+        type: 'info',
+        title: result.stopped ? 'Waveform preparation stopped' : 'Waveform preparation complete',
+        message: `${result.done - result.failed} ready${result.failed ? ` · ${result.failed} failed` : ''}`
+      })
+    } catch (error) {
+      showToast({ type: 'error', title: 'Waveform preparation failed', message: String(error) })
+    } finally {
+      setPreparingWaveforms(false)
+    }
   }
 
   async function doReindex(): Promise<void> {
@@ -729,6 +807,7 @@ function MainWorkstation() {
   }
 
   function openEffectsFor(items: EffectsItem[], noun = 'sounds'): void {
+    setDirectSpotError('')
     setEffectsNoun(noun)
     setEffectsItems(items)
   }
@@ -804,6 +883,14 @@ function MainWorkstation() {
   })
 
   function onKeyDown(e: KeyboardEvent): void {
+    if (projectHome() || projectEditor()) return
+    if (webSearch()) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        document.querySelector<HTMLInputElement>('#web-sound-query')?.select()
+      }
+      return
+    }
     const active = document.activeElement
     const isInput =
       (active?.tagName === 'INPUT' &&
@@ -934,6 +1021,41 @@ function MainWorkstation() {
 
   const mediaAvailable = (row?: SoundRow | null): boolean => !!row && !row.missing && folder()?.online === true
 
+  async function directSpot(region: TransferRegion | null): Promise<void> {
+    const row = selectedRow()
+    if (row) await spotSound(row, { sourcePath: row.path, region })
+  }
+
+  async function spotSound(row: SoundRow, request: QuickSpotRequest): Promise<boolean> {
+    if (!mediaAvailable(row) || directSpotBusy()) return false
+    setDirectSpotBusy(true)
+    setDirectSpotError('')
+    try {
+      const target = await window.api.proToolsSpotTarget()
+      if (!target.name || !target.channels) throw new Error('Select one compatible audio track in Pro Tools.')
+      if (!target.position) throw new Error('Place a single edit cursor in Pro Tools.')
+      if (row.channels && row.channels !== target.channels) {
+        throw new Error(`“${target.name}” does not match this sound. Select a ${row.channels}-channel track in Pro Tools.`)
+      }
+      if (uncertainSpot?.sourcePath === row.path && uncertainSpot.token === target.token) {
+        throw new Error('Check the Pro Tools Clip List and timeline for the previous placement before retrying.')
+      }
+      const result = await window.api.quickSpotProTools(request, target.token)
+      if (result.error) {
+        if (!result.retryable) uncertainSpot = { sourcePath: row.path, token: target.token }
+        setDirectSpotError(result.error)
+        return false
+      }
+      return !!result.message
+    } catch (failure) {
+      setDirectSpotError(failure instanceof Error ? failure.message : String(failure))
+      return false
+    } finally {
+      setDirectSpotBusy(false)
+    }
+  }
+
+
   const selectedRow = (): SoundRow | null => {
     return results()[selected()] ?? null
   }
@@ -947,9 +1069,48 @@ function MainWorkstation() {
   }
 
   return (
-    <div id="app-root" class="w-screen h-screen flex flex-col overflow-hidden bg-[#2b2d30] text-[#f0f3f6] select-none text-md">
+    <div id="app-root" class="w-screen h-screen flex flex-col overflow-hidden bg-[#414a55] text-[#eff4f8] select-none text-md">
       <ToastContainer />
 
+      <nav aria-label="Search sources" class="studio-nav flex items-center gap-2 px-4 py-2">
+        <span class="studio-brand mr-3 flex items-center gap-2 shrink-0">
+          <span class="studio-mark" aria-hidden="true"><i /><i /><i /></span>
+          Slip Sound
+        </span>
+        <button type="button" aria-pressed={projectHome()} class="studio-tab"
+          disabled={openingCatalog() || directSpotBusy()}
+          onClick={() => { waveApi?.pause(); setWebSearch(false); setProjectHome(true) }}>Projects</button>
+        <button type="button" aria-pressed={!projectHome() && !webSearch()} class="studio-tab"
+          onClick={() => { setWebSearch(false); if (folder()) setProjectHome(false) }}>Local Library</button>
+        <button type="button" aria-pressed={webSearch()} class="studio-tab"
+          onClick={() => { waveApi?.pause(); setProjectHome(false); setWebSearch(true) }}>Free Web</button>
+        <Show when={activeProject() && !projectHome()}>
+          <div class="ml-auto flex min-w-0 items-center gap-2">
+            <span class="shrink-0 text-[var(--text-muted)]">Active project</span>
+            <span class="truncate rounded-lg bg-white/5 px-3 py-1 font-medium" title={activeProject()?.destination}>{activeProject()?.name}</span>
+          </div>
+        </Show>
+      </nav>
+      <Show when={projectHome()}>
+        <div class="studio-home flex-1 overflow-y-auto dcc-scroll">
+          <Projects state={projectList()} busy={openingCatalog() || reindexing()}
+            onOpen={item => void openProject(item.id)}
+            onNew={() => setProjectEditor({ project: null })}
+            onEdit={item => setProjectEditor({ project: item })} />
+          <WelcomeScreen onPickFolder={pickFolder} recent={recent()} onOpenRecent={openRecent}
+            onRemoveRecent={removeRecent} />
+        </div>
+      </Show>
+      <Show when={projectEditor()} keyed>{editor => (
+        <ProjectEditor project={editor.project} catalog={folder()?.folder ?? recent()[0]?.folder ?? ''}
+          recent={recent()} busy={openingCatalog()}
+          onClose={() => setProjectEditor(undefined)}
+          onSave={settings => void openProject(editor.project?.id, settings)} />
+      )}</Show>
+      <div class="flex-1 min-h-0 flex-col" classList={{flex: webSearch() && !projectHome(), hidden: !webSearch() || projectHome()}}>
+        <WebSoundSearch active={webSearch()} />
+      </div>
+      <div class="flex-1 min-h-0 flex-col" classList={{flex: !webSearch() && !projectHome(), hidden: webSearch() || projectHome()}}>
       {/* Workstation Menubar */}
       <WorkstationMenuBar
         hasFolder={Boolean(folder())}
@@ -962,11 +1123,6 @@ function MainWorkstation() {
         favoritesOnly={favoritesOnly()}
         channels={channels()}
         reindexing={reindexing()}
-        query={query()}
-        onInputQuery={setQuery}
-        matchingCount={matchingCount()}
-        countPending={countPending()}
-        resultsCount={results().length}
         selectedCategory={selectedCategory()}
         selectedSubcategory={selectedSubcategory()}
         onClearCategory={() => {
@@ -979,10 +1135,11 @@ function MainWorkstation() {
         maxDuration={maxDuration()}
         onChangeMaxDuration={setMaxDuration}
         hasActiveFilters={hasActiveFilters()}
-        searchInputRef={(el) => (searchInput = el)}
         onOpenFolder={pickFolder}
         onReindex={doReindex}
-        onCloseFolder={() => setFolder(null)}
+        onPrepareWaveforms={() => void prepareAllWaveforms()}
+        canPrepareWaveforms={!!folder()?.online && !preparingWaveforms() && !reindexing() && !openingCatalog()}
+        onCloseFolder={() => { setFolder(null); setProjectHome(true) }}
         onOpenExport={openExportForSelection}
         onOpenSlicer={() => openSlicer()}
         onOpenLoopTool={() => openLoopTool()}
@@ -1021,22 +1178,11 @@ function MainWorkstation() {
       />
 
       {/* Main Content Area */}
-      <Show
-        when={folder()}
-        fallback={
-          <WelcomeScreen
-            onPickFolder={pickFolder}
-            recent={recent()}
-            onOpenRecent={openRecent}
-            onRemoveRecent={removeRecent}
-            appIcon={appIcon}
-          />
-        }
-      >
-        <div id="catalog-controls" class="flex flex-wrap items-center gap-2 p-2 border-b border-[#1c1d1f]">
+      <Show when={folder()}>
+        <div id="catalog-controls" class="flex flex-wrap items-center gap-2 p-2 border-b border-[#535f6c]">
           <label>
             Catalog{' '}
-            <select aria-label="Catalog" class="bg-[#1e2022] max-w-60" value={folder()?.folder}
+            <select aria-label="Catalog" class="bg-[#333d48] max-w-60" value={folder()?.folder}
               disabled={openingCatalog() || reindexing()} onChange={e => void openRecent(e.currentTarget.value)}>
               <For each={recent()}>
                 {entry => <option value={entry.folder}>{entry.folder}</option>}
@@ -1045,54 +1191,59 @@ function MainWorkstation() {
           </label>
           <span role="status">{folder()?.online ? 'Source online' : 'Source offline · catalog searchable'}</span>
           <button type="button" class="underline" disabled={openingCatalog() || reindexing()}
-            onClick={() => void changeCatalog(window.api.reconnectFolder)}>Reconnect source…</button>
+            onClick={() => void changeCatalog(async () => {
+              const catalog = await window.api.reconnectFolder()
+              if (catalog) await refreshProjects()
+              return catalog
+            })}>Reconnect source…</button>
           <Show when={reindexing()}><span>Scanning · {progress()?.done ?? 0} files checked</span></Show>
-          <label>UCS CatID <input class="bg-[#1e2022] w-24" value={catId()}
+          <label>UCS CatID <input class="bg-[#333d48] w-24" value={catId()}
             onInput={e => setCatId(e.currentTarget.value)} /></label>
-          <label>iXML project <input class="bg-[#1e2022] w-28" value={project()}
+          <label>iXML project <input class="bg-[#333d48] w-28" value={project()}
             onInput={e => setProject(e.currentTarget.value)} /></label>
-          <label>iXML scene <input class="bg-[#1e2022] w-20" value={scene()}
+          <label>iXML scene <input class="bg-[#333d48] w-20" value={scene()}
             onInput={e => setScene(e.currentTarget.value)} /></label>
-          <label>Sample rate <input type="number" min="1" class="bg-[#1e2022] w-24" value={sampleRate()}
+          <label>Sample rate <input type="number" min="1" class="bg-[#333d48] w-24" value={sampleRate()}
             onInput={e => setSampleRate(e.currentTarget.value)} /></label>
           <label><input type="checkbox" checked={availableOnly()}
             onChange={e => setAvailableOnly(e.currentTarget.checked)} /> Available only</label>
         </div>
-        {/* Main Split Layout: Categories Sidebar on Left, Library Column (Table + Waveform) on Right */}
+        <Show when={preparingWaveforms()}>
+          <div class="flex items-center gap-3 px-3 py-1.5 bg-[#39434e]">
+            <span role="status">
+              Preparing waveforms · {waveformProgress().done}/{waveformProgress().total || '…'}
+              {waveformProgress().failed ? ` · ${waveformProgress().failed} failed` : ''}
+            </span>
+            <button type="button" class="underline" onClick={() => void window.api.stopWaveformPreparation()}>Stop</button>
+          </div>
+        </Show>
+        {/* Main Split Layout: Library on the left, categories and folders on the right */}
         <div id="app-workspace" class="flex flex-1 min-h-0 w-full overflow-hidden relative">
-          <CategorySidebar
-            facets={facets()}
-            selectedCategory={selectedCategory()}
-            selectedSubcategory={selectedSubcategory()}
-            totalSounds={folder()?.count ?? 0}
-            isOpen={sidebarOpen()}
-            onSelectCategory={clickCategory}
-            onSelectSubcategory={clickSubcategory}
-            onClear={() => {
-              setSelectedCategory('')
-              setSelectedSubcategory('')
-            }}
-            onClose={() => setSidebarOpen(false)}
-            onToggleOpen={toggleSidebar}
-            onOpen={() => setSidebarOpen(true)}
-            mode={sidebarMode()}
-            onModeChange={changeSidebarMode}
-            folderTree={folderTree()}
-            selectedFolder={selectedFolder()}
-            onSelectFolder={setSelectedFolder}
-          />
-
           {/* Library Column: Sound Table + Waveform Drawer */}
           <div id="app-library-column" class="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative">
 
             {/* Reindex Thin Progress Line */}
             <Show when={reindexing()}>
-              <div id="app-reindex-progress" class="h-0.5 w-full bg-[#1c1d1f] overflow-hidden shrink-0">
-                <div class="h-full bg-[#007acc] transition-all duration-150" style={{ width: `${progressPct()}%` }} />
+              <div id="app-reindex-progress" class="h-0.5 w-full bg-[#535f6c] overflow-hidden shrink-0">
+                <div class="h-full bg-[#aac0d3] transition-all duration-150" style={{ width: `${progressPct()}%` }} />
               </div>
             </Show>
 
+            <div class="library-search shrink-0 border-b border-[var(--border-color)] px-4 py-3">
+              <SearchInput
+                id="menubar-search-input"
+                ref={el => (searchInput = el)}
+                label="Search sounds"
+                prominent
+                value={query()}
+                onInput={setQuery}
+                placeholder="Search sounds…"
+                count={{ current: results().length, total: countPending() ? undefined : matchingCount() }}
+              />
+            </div>
+
             <SoundTable
+              hideRowActions={Boolean(activeProject()?.sessionPath)}
               results={results()}
               sourceOnline={folder()?.online === true}
               selected={selected()}
@@ -1125,11 +1276,32 @@ function MainWorkstation() {
               formatSize={formatSize}
             />
           </div>
+          <CategorySidebar
+            facets={facets()}
+            selectedCategory={selectedCategory()}
+            selectedSubcategory={selectedSubcategory()}
+            totalSounds={folder()?.count ?? 0}
+            isOpen={sidebarOpen()}
+            onSelectCategory={clickCategory}
+            onSelectSubcategory={clickSubcategory}
+            onClear={() => {
+              setSelectedCategory('')
+              setSelectedSubcategory('')
+            }}
+            onClose={() => setSidebarOpen(false)}
+            onToggleOpen={toggleSidebar}
+            onOpen={() => setSidebarOpen(true)}
+            mode={sidebarMode()}
+            onModeChange={changeSidebarMode}
+            folderTree={folderTree()}
+            selectedFolder={selectedFolder()}
+            onSelectFolder={setSelectedFolder}
+          />
         </div>
 
         {/* Waveform Bottom Dock Panel - Full Width across bottom */}
         <Show when={selectedRow()}>{row => (
-          <div id="catalog-metadata" class="max-h-28 overflow-auto px-3 py-1 border-t border-[#1c1d1f]">
+          <div id="catalog-metadata" class="max-h-28 overflow-auto px-3 py-1 border-t border-[#535f6c]">
             <Show when={!mediaAvailable(row())}><span>Media unavailable · </span></Show>
             <Show when={row().metadata?.ucs}>{ucs => (
               <span title="Universal Category System">{ucs().catId} · {ucs().category} / {ucs().subcategory} · </span>
@@ -1144,10 +1316,19 @@ function MainWorkstation() {
             )}</Show>
           </div>
         )}</Show>
+        <Show when={directSpotError()}>
+          <p role="alert" class="px-3 py-1 text-red-300 break-words">{directSpotError()}</p>
+        </Show>
         <WaveformPreview
           row={mediaAvailable(selectedRow()) ? selectedRow() : null}
           selectedCount={multiSelected().size > 0 ? multiSelected().size : (selectedRow() ? 1 : 0)}
           onApi={(api) => (waveApi = api)}
+          onDirectSpot={directSpotAvailable() ? region => void directSpot(region) : undefined}
+          directSpotBusy={directSpotBusy()}
+          onProToolsRequest={(region) => {
+            const row = selectedRow()
+            if (row && mediaAvailable(row)) setProToolsClip({ row, region })
+          }}
           onExportRequest={(region) => {
             openExportForSelection(region)
           }}
@@ -1171,6 +1352,8 @@ function MainWorkstation() {
         formatSize={formatSize}
         onOpenHelp={() => setShowHelp(true)}
       />
+
+      </div>
 
       <ContextMenu
         id="row-context-menu"
@@ -1216,15 +1399,29 @@ function MainWorkstation() {
         onClose={() => setEffectsItems([])}
         onExport={(files, processing) => openExport(files, processing)}
         onSendTo={sendEffectsResult}
+        spotBusy={directSpotBusy()}
+        spotError={directSpotError()}
+        onSpot={directSpotAvailable() ? async (item, processing) => {
+          const openItems = effectsItems()
+          const placed = await spotSound(item.row, {
+            sourcePath: item.row.path,
+            region: item.region ?? null,
+            processing,
+            excludeFades: item.excludeFades
+          })
+          if (placed && effectsItems() === openItems) setEffectsItems([])
+        } : undefined}
       />
 
       {/* Shared Export Wizard Modal */}
-      <ExportModal
-        open={exportModalOpen()}
-        files={exportFiles()}
-        processing={exportProcessing()}
-        onClose={() => setExportModalOpen(false)}
-      />
+      <For each={[activeProject()]}>{current => (
+        <ExportModal open={exportModalOpen()} files={exportFiles()} processing={exportProcessing()}
+          project={current} onClose={() => setExportModalOpen(false)} />
+      )}</For>
+
+      <Show when={proToolsClip()} keyed>{clip => (
+        <ProToolsModal row={clip.row} region={clip.region} project={activeProject()} onClose={() => setProToolsClip(null)} />
+      )}</Show>
 
       {/* Category Assignment Modal */}
       <CategoryModal

@@ -121,8 +121,8 @@ export function FolderTree(props: {
         <div
           class={rowClass}
           classList={{
-            'bg-[#007acc] text-white font-medium shadow-xs': active(),
-            'text-[#8b949e] hover:text-[#f0f3f6] hover:bg-[#32353a]': !active()
+            'bg-[#475d71] text-white font-medium shadow-xs': active(),
+            'text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-[#4a5562]': !active()
           }}
           style={{ 'padding-left': `${4 + p.depth * 14}px` }}
           onClick={() => click(p.node)}
@@ -146,13 +146,13 @@ export function FolderTree(props: {
             fallback={
               <FolderIcon
                 size={13}
-                class={`shrink-0 ${active() ? 'text-white' : 'text-[#007acc]'}`}
+                class={`shrink-0 ${active() ? 'text-white' : 'text-[#aac0d3]'}`}
               />
             }
           >
             <FolderOpenIcon
               size={13}
-              class={`shrink-0 ${active() ? 'text-white' : 'text-[#007acc]'}`}
+              class={`shrink-0 ${active() ? 'text-white' : 'text-[#aac0d3]'}`}
             />
           </Show>
           <span class="truncate flex-1 ml-1">{p.node.name}</span>
@@ -173,15 +173,15 @@ export function FolderTree(props: {
         id="folder-item-all-sounds"
         class="flex items-center justify-between px-2.5 h-8 min-h-[32px] rounded-[3px] cursor-pointer text-md transition-colors"
         classList={{
-          'bg-[#007acc] text-white font-medium shadow-xs': rootActive(),
-          'text-[#8b949e] hover:text-[#f0f3f6] hover:bg-[#32353a]': !rootActive()
+          'bg-[#475d71] text-white font-medium shadow-xs': rootActive(),
+          'text-[#c1cbd5] hover:text-[#eff4f8] hover:bg-[#4a5562]': !rootActive()
         }}
         onClick={() => props.onSelect('')}
         title={props.tree.path}
       >
         <div class="flex items-center gap-2 flex-1 min-w-0">
           <div class="w-4 h-4 flex items-center justify-center shrink-0">
-            <LayersIcon size={14} class={rootActive() ? 'text-white' : 'text-[#007acc]'} />
+            <LayersIcon size={14} class={rootActive() ? 'text-white' : 'text-[#aac0d3]'} />
           </div>
           <span class="truncate flex-1">All Sounds</span>
           <span class="font-mono text-md opacity-75 tabular-nums">{props.tree.count}</span>
@@ -190,7 +190,7 @@ export function FolderTree(props: {
       <For
         each={props.tree.children}
         fallback={
-          <div class="p-4 text-center text-md text-[#8b949e]">
+          <div class="p-4 text-center text-md text-[#c1cbd5]">
             All sounds are in the top folder.
           </div>
         }
@@ -198,7 +198,7 @@ export function FolderTree(props: {
         {(c) => <Node node={c} depth={0} />}
       </For>
       <Show when={filtered() && filtered()!.visible.size === 0}>
-        <div id="folder-tree-empty" class="p-4 text-center text-md text-[#8b949e]">
+        <div id="folder-tree-empty" class="p-4 text-center text-md text-[#c1cbd5]">
           No folders match "{props.filter}"
         </div>
       </Show>

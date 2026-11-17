@@ -37,7 +37,7 @@ export function Modal(props: ModalProps) {
       >
         <div
           id={props.id || undefined}
-          class={`bg-[var(--bg-panel)] border border-[var(--border-color)] rounded-[3px] shadow-2xl flex flex-col overflow-hidden max-h-[92vh] ${props.class || ''}`}
+          class={`bg-[var(--bg-panel)] border border-[var(--border-color)] rounded-[var(--ui-radius)] shadow-2xl flex flex-col overflow-hidden max-h-[92vh] ${props.class || ''}`}
           style={{
             width: props.width || '520px',
             'max-width': props.maxWidth || '96vw',

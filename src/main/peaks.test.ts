@@ -25,6 +25,20 @@ describe('PeakAccumulator', () => {
     expect(Array.from(peaks).map((v) => +v.toFixed(2))).toEqual([0.1, 0.1, 0.8, 0.8])
   })
 
+  it('keeps short transients visible before and after merging blocks', () => {
+    const acc = new PeakAccumulator(1)
+    const mergeAt = 65536 * 16
+    acc.push(interleaved(mergeAt + 4096, 1, i => {
+      if (i === 31) return 0.75
+      if (i === mergeAt + 2000) return 0.5
+      return 0
+    }))
+    const peaks = acc.finish()
+    expect(peaks).toHaveLength(16000)
+    expect(peaks[0]).toBe(0.75)
+    expect(peaks.slice(-100)).toContain(0.5)
+  })
+
   it('returns silence for empty input and handles fewer blocks than buckets', () => {
     expect(Array.from(new PeakAccumulator(1).finish(3))).toEqual([0, 0, 0])
     const acc = new PeakAccumulator(1)

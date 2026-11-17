@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Stage Slip Sound Beta using the local Electron runtime and the matching FFmpeg build."""
+import argparse
+import json
+import plistlib
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+MODULES = ROOT / "node_modules"
+ELECTRON = MODULES / "electron" / "dist"
+HELPER = ROOT / "ptsl-local" / "spot.cjs"
+
+
+def copy_dependencies(stage, package):
+    copied = set()
+    pending = [(ROOT, name, False) for name in package["dependencies"]]
+    while pending:
+        parent, name, optional = pending.pop()
+        source = next((directory / "node_modules" / name for directory in (parent, *parent.parents)
+                       if (directory / "node_modules" / name / "package.json").is_file()), None)
+        if source is None and optional:
+            continue
+        if source is None:
+            raise RuntimeError(f"Missing runtime dependency: {name} (from {parent.name})")
+        relative = source.relative_to(ROOT)
+        if relative in copied:
+            continue
+        copied.add(relative)
+        metadata = json.loads((source / "package.json").read_text())
+        ignored = ["node_modules", ".git"]
+        if name == "ffmpeg-static":
+            ignored.extend(["ffmpeg", "ffmpeg.README", "ffmpeg.LICENSE"])
+        shutil.copytree(source, stage / relative, ignore=shutil.ignore_patterns(*ignored))
+        pending.extend((source, key, False) for key in metadata.get("dependencies", {}))
+        pending.extend((source, key, True) for key in metadata.get("optionalDependencies", {}))
+
+
+def stage_app(output, compiled):
+    output.mkdir(parents=True, exist_ok=True)
+    app = output / "Slip Sound Beta.app"
+    if app.exists():
+        raise RuntimeError(f"Output already exists: {app}")
+    shutil.copytree(ELECTRON / "Electron.app", app, symlinks=True)
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    plist = contents / "Info.plist"
+    info = plistlib.loads(plist.read_bytes())
+    info.update(
+        CFBundleIdentifier="org.slipsound.beta",
+        CFBundleName="Slip Sound Beta",
+        CFBundleDisplayName="Slip Sound Beta",
+        CFBundleExecutable="Slip Sound Beta",
+        CFBundleIconFile="slip-sound.icns",
+        CFBundleShortVersionString="2.3.0",
+        CFBundleVersion="2.3.0",
+        NSDocumentsFolderUsageDescription="Slip Sound opens sound catalogs and exports audio.",
+        NSDownloadsFolderUsageDescription="Slip Sound opens sound catalogs and exports audio.",
+    )
+    plist.write_bytes(plistlib.dumps(info))
+    (contents / "MacOS" / "Electron").rename(contents / "MacOS" / "Slip Sound Beta")
+    (resources / "default_app.asar").unlink(missing_ok=True)
+    shutil.copy2(ROOT / "build" / "icon.icns", resources / "slip-sound.icns")
+    shutil.copy2(HELPER, resources / "pro-tools-spot.cjs")
+    shutil.copy2(ROOT / "LICENSE", resources / "Slip-Sound-GPL.txt")
+    shutil.copy2(ROOT / "src/renderer/src/assets/fonts/OFL.txt", resources / "Fonts-OFL.txt")
+    for name in ("LICENSE", "LICENSES.chromium.html"):
+        shutil.copy2(ELECTRON / name, resources / f"Electron-{name}")
+
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        stage = Path(temporary)
+        shutil.copytree(compiled, stage / "out")
+        shutil.copytree(ROOT / "resources", stage / "resources")
+        package = json.loads((ROOT / "package.json").read_text())
+        copy_dependencies(stage, package)
+        package.update(name="slip-sound-beta", productName="Slip Sound Beta")
+        (stage / "package.json").write_text(json.dumps(package))
+        subprocess.run([str(MODULES / ".bin" / "asar"), "pack", str(stage), str(resources / "app.asar")],
+                       check=True)
+    return app
+
+
+def finalize_app(app, ffmpeg):
+    resources = app / "Contents" / "Resources"
+    shutil.copy2(ffmpeg, resources / "ffmpeg")
+    for label, license_file in {
+        "FFmpeg-LGPL.txt": ffmpeg.parent / "COPYING.LGPLv2.1",
+        "libogg-COPYING.txt": ffmpeg.parent.parent / "libogg-1.3.5" / "COPYING",
+        "libvorbis-COPYING.txt": ffmpeg.parent.parent / "libvorbis-1.3.7" / "COPYING",
+    }.items():
+        shutil.copy2(license_file, resources / label)
+    subprocess.run(["xattr", "-cr", str(app)], check=True)
+    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
+    return app
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("ffmpeg", type=Path)
+    parser.add_argument("--compiled", type=Path, default=ROOT / "out-mac-beta")
+    arguments = parser.parse_args()
+    app = stage_app(arguments.output.resolve(), arguments.compiled.resolve())
+    print(finalize_app(app, arguments.ffmpeg.resolve()))

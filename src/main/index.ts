@@ -1,8 +1,13 @@
+import { isWebSoundPage, searchWebSounds } from './webSounds'
+import { randomUUID } from 'node:crypto'
+import { PROJECT_SAMPLE_RATES, type ProjectSettings, type SoundProject } from '../shared/projects'
 import { app, shell, BrowserWindow, ipcMain, dialog, protocol, WebContents, nativeImage } from 'electron'
-import { join, basename, extname, relative, sep, isAbsolute } from 'path'
-import { mkdtemp, stat, writeFile } from 'fs/promises'
-import { createReadStream, existsSync } from 'fs'
+import { join, basename, dirname, extname, relative, sep, isAbsolute } from 'path'
+import { mkdtemp, realpath, rm, stat, writeFile } from 'fs/promises'
+import { createReadStream, existsSync, lstatSync } from 'fs'
 import { Readable } from 'stream'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { tmpdir } from 'os'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import type { DatabaseSync } from 'node:sqlite'
@@ -25,7 +30,12 @@ import {
   SearchParams
 } from './db'
 import { reindexFolder } from './indexer'
-import { getWaveformPeaks, trimPeaksCache } from './peaks'
+import { prepareProToolsTransfer, validateProToolsTransfer } from './proToolsTransfer'
+import {
+  SESSION_BIT_DEPTHS, SESSION_SAMPLE_RATES,
+  type ProToolsPlacement, type ProToolsTarget, type ProToolsTransfer, type ProToolsTransferRequest, type QuickSpotRequest
+} from '../shared/proTools'
+import { getWaveformPeaks, prepareWaveform, trimPeaksCache } from './peaks'
 import {
   activateCatalog, catalogOnline, catalogView, hideCatalog, listCatalogs, reconnectCatalog, type OpenCatalog
 } from './catalogs'
@@ -59,7 +69,7 @@ import {
   trimRenderCache
 } from './renders'
 import { deletePreset, exportPresets, importPresets, listPresets, savePreset } from './presets'
-import { setDragBitDepth, setDragExportFolderPref } from './prefs'
+import { getProjects, saveProjects, setDragBitDepth, setDragExportFolderPref } from './prefs'
 import {
   type ProcessingEffects,
   type ProcessingSettings,
@@ -150,6 +160,7 @@ let mainWindow: BrowserWindow | null = null
 let mcpHandle: McpServerHandle | null = null
 
 let currentCatalog: OpenCatalog | null = null
+let waveformPreparation: AbortController | undefined
 let catalogBusy = false
 const catalogStorage = (): string => join(app.getPath('userData'), 'catalogs')
 
@@ -180,6 +191,7 @@ async function scanCatalog(sender: WebContents, catalog: OpenCatalog): Promise<S
 async function openFolder(folder: string, sender: WebContents): Promise<CatalogView> {
   return withCatalogOperation(async () => {
     const catalog = await activateCatalog(catalogStorage(), folder)
+    waveformPreparation?.abort()
     currentDb?.close()
     currentCatalog = catalog
     currentDb = catalog.db
@@ -326,6 +338,48 @@ app.whenReady().then(() => {
     return serveAudioFile(filePath, request.headers.get('range'))
   })
 
+  let activeProject: SoundProject | undefined
+
+  ipcMain.handle('projects:list', () => getProjects())
+  ipcMain.handle('projects:pick-folder', async (_event, destination: boolean) => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: destination ? 'Choose a project destination' : 'Choose a sound library',
+      properties: destination ? ['openDirectory', 'createDirectory'] : ['openDirectory']
+    })
+    return result.canceled ? null : result.filePaths[0] ?? null
+  })
+  ipcMain.handle('projects:pick-session', async () => {
+    if (!mainWindow) return null
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose the Pro Tools session for this project',
+      properties: ['openFile'],
+      filters: [{ name: 'Pro Tools session', extensions: ['ptx'] }]
+    })
+    return result.canceled ? null : result.filePaths[0] ?? null
+  })
+  ipcMain.handle('projects:open', async (event, id?: string, settings?: ProjectSettings) => {
+    const state = getProjects()
+    const existing = state.projects.find(project => project.id === id)
+    if (id && !existing) throw new Error('Project not found.')
+    const project = settings ? { ...settings, name: settings.name.trim(), id: id ?? randomUUID() } : existing
+    if (!project || !project.name || !isAbsolute(project.catalog) ||
+        (project.destination && !isAbsolute(project.destination)) ||
+        (project.sessionPath && !isAbsolute(project.sessionPath)) ||
+        !PROJECT_SAMPLE_RATES.some(rate => rate === project.sampleRate) ||
+        !SESSION_BIT_DEPTHS.includes(project.bitDepth) ||
+        (project.format !== 'wav' && project.format !== 'ogg')) {
+      throw new Error('Choose a project name, sound library and valid export settings.')
+    }
+    const catalog = currentFolder === project.catalog ? await currentCatalogView() : null
+    const view = catalog ?? await openFolder(project.catalog, event.sender)
+    const opened = { ...project, catalog: view.folder }
+    saveProjects({ projects: [opened, ...state.projects.filter(item => item.id !== opened.id)], lastId: opened.id })
+    activeProject = opened
+    return { project: opened, catalog: view }
+  })
+  ipcMain.handle('projects:leave', () => { activeProject = undefined })
+
   ipcMain.handle('folder:pick-and-open', async (event) => {
     if (!mainWindow) return null
     const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] })
@@ -369,8 +423,17 @@ app.whenReady().then(() => {
         detail: `Existing catalog entries will be matched by relative path. Choose the same media collection.\n\n${catalog.source.folder}\n→ ${destination}`
       })
       if (confirmation.response !== 1) return null
+      const previousFolder = catalog.source.folder
+      waveformPreparation?.abort()
       await reconnectCatalog(catalogStorage(), catalog, destination)
       currentFolder = catalog.source.folder
+      const state = getProjects()
+      if (state.projects.some(project => project.catalog === previousFolder)) {
+        const projects = state.projects.map(project => project.catalog === previousFolder
+          ? { ...project, catalog: catalog.source.folder } : project)
+        saveProjects({ ...state, projects })
+        activeProject = projects.find(project => project.id === activeProject?.id)
+      }
       const scan = await scanCatalog(event.sender, catalog)
       return { ...await catalogView(catalog), scan }
     })
@@ -402,6 +465,56 @@ app.whenReady().then(() => {
   ipcMain.handle('waveform:peaks', async (_e, path: string) => {
     await requireCatalogMedia(path)
     return getWaveformPeaks(path)
+  })
+
+  ipcMain.handle('waveform:stop-preparation', () => waveformPreparation?.abort())
+  ipcMain.handle('waveform:prepare-catalog', async (event) => {
+    const catalog = currentCatalog
+    if (!catalog) throw new Error('Open a catalog first.')
+    if (waveformPreparation) throw new Error('Waveform preparation is already running.')
+    const controller = new AbortController()
+    waveformPreparation = controller
+    let done = 0
+    let failed = 0
+    let lastId = 0
+    const notify = (total: number) => {
+      if (!event.sender.isDestroyed()) event.sender.send('waveform:preparation-progress', { done, total, failed })
+    }
+    try {
+      if (!(await catalogOnline(catalog.source))) throw new Error('Connect the catalog drive first.')
+      if (controller.signal.aborted) return { done, failed, stopped: true }
+      const { total } = catalog.db.prepare('SELECT count(*) AS total FROM sounds WHERE missing = 0').get() as { total: number }
+      const page = catalog.db.prepare('SELECT id, path FROM sounds WHERE id > ? AND missing = 0 ORDER BY id LIMIT 128')
+      notify(total)
+      while (!controller.signal.aborted) {
+        if (!(await catalogOnline(catalog.source))) throw new Error('The catalog drive was disconnected.')
+        if (controller.signal.aborted) break
+        const rows = page.all(lastId) as { id: number; path: string }[]
+        if (!rows.length) break
+        for (const row of rows) {
+          if (controller.signal.aborted) break
+          try {
+            await prepareWaveform(row.path, controller.signal)
+          } catch (error) {
+            if (controller.signal.aborted) break
+            const code = (error as NodeJS.ErrnoException).code
+            if (code && code !== 'ENOENT') throw error
+            failed++
+          }
+          if (controller.signal.aborted) break
+          lastId = row.id
+          done++
+          if (done % 10 === 0) {
+            notify(total)
+            await new Promise<void>(resolve => setImmediate(resolve))
+          }
+        }
+      }
+      notify(total)
+      return { done, failed, stopped: controller.signal.aborted }
+    } finally {
+      waveformPreparation = undefined
+    }
   })
 
   ipcMain.handle('sounds:folder-tree', () => {
@@ -442,6 +555,13 @@ app.whenReady().then(() => {
     clearCategories(currentDb, paths)
   })
 
+  ipcMain.handle('web-sounds:search', (_event, source, query, includeBy, page) =>
+    searchWebSounds(source, query, includeBy, page))
+  ipcMain.handle('web-sounds:open', (_event, url: unknown) => {
+    if (!isWebSoundPage(url)) throw new Error('Invalid sound page.')
+    return shell.openExternal(url)
+  })
+
   ipcMain.on('shell:reveal', (_e, filePath: string) => {
     shell.showItemInFolder(filePath)
   })
@@ -472,19 +592,210 @@ app.whenReady().then(() => {
     error?: string
   }
 
+  const preparedTransfers = new Map<string, ProToolsTransfer>()
+  let preparingTransfer = false
+
+  ipcMain.handle('protools:prepare', async (_event, request: ProToolsTransferRequest) => {
+    if (!mainWindow || preparingTransfer || spotting) throw new Error('A Pro Tools transfer is already being prepared')
+    validateProToolsTransfer(request)
+    const catalog = currentCatalog
+    if (!catalog || !getSoundByPath(catalog.db, request.sourcePath)) {
+      throw new Error('Choose a file from the active catalog')
+    }
+    preparingTransfer = true
+    try {
+      await requireCatalogMedia(request.sourcePath)
+      const automaticFolder = await sessionAudioFiles()
+      const destination = automaticFolder ?? (await dialog.showOpenDialog(mainWindow, {
+        title: 'Choose a persistent folder for the Pro Tools transfer',
+        properties: ['openDirectory', 'createDirectory'],
+        ...(activeProject?.destination ? { defaultPath: activeProject.destination } : {})
+      })).filePaths[0]
+      if (!destination) return null
+      if (catalog !== currentCatalog) throw new Error('The active catalog changed. Select the clip again.')
+      await requireCatalogMedia(request.sourcePath)
+      const transfer = await prepareProToolsTransfer(request, destination)
+      preparedTransfers.set(transfer.id, transfer)
+      if (preparedTransfers.size > 32) preparedTransfers.delete(preparedTransfers.keys().next().value!)
+      return transfer
+    } finally {
+      preparingTransfer = false
+    }
+  })
+
+  const runSpotHelper = promisify(execFile)
+  const spotAttempts = new WeakSet<ProToolsTransfer>()
+  let spotting = false
+  const spotHelper = process.env.SLIP_SOUND_SPOT_HELPER ??
+    (app.isPackaged ? join(process.resourcesPath, 'pro-tools-spot.cjs') : undefined)
+  const spotAvailable = (): boolean =>
+    process.platform === 'darwin' && Boolean(spotHelper && isAbsolute(spotHelper) && existsSync(spotHelper))
+
+  async function callSpotHelper(args: string[], timeout = 90_000): Promise<ProToolsPlacement & { target?: ProToolsTarget; sessionPath?: string }> {
+    if (!spotHelper || !spotAvailable()) throw new Error('Launch Slip Sound with the local Pro Tools helper.')
+    const { stdout } = await runSpotHelper(process.execPath, [spotHelper, ...args], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout
+    })
+    return JSON.parse(stdout)
+  }
+
+  async function readSpotTarget(): Promise<ProToolsTarget> {
+    const { target, error } = await callSpotHelper(['--session'])
+    if (!target || !SESSION_SAMPLE_RATES.some(rate => rate === target.sampleRate) ||
+        !SESSION_BIT_DEPTHS.includes(target.bitDepth)) {
+      throw new Error(error || 'Pro Tools is using an unsupported session format.')
+    }
+    return target
+  }
+
+  async function requireProjectSession(openPath: string): Promise<void> {
+    const linkedPath = activeProject?.sessionPath
+    if (!linkedPath) return
+    const paths = await Promise.all([linkedPath, openPath].map(async path =>
+      (await realpath(path).catch(() => path)).normalize('NFC')
+    ))
+    if (paths[0] !== paths[1]) {
+      throw new Error(`Open “${basename(linkedPath)}” in Pro Tools to send audio into this project.`)
+    }
+  }
+
+  async function sessionAudioFiles(): Promise<string | undefined> {
+    if (!spotAvailable()) return
+    const result = await callSpotHelper(['--session-path'], 4_000).catch(() => undefined)
+    const openPath = result?.sessionPath
+    if (typeof openPath !== 'string' || !isAbsolute(openPath)) return
+    await requireProjectSession(openPath)
+    const folder = join(dirname(openPath), 'Audio Files')
+    if (!(await stat(folder).catch(() => null))?.isDirectory()) {
+      throw new Error(`The Audio Files folder is unavailable for “${basename(openPath)}”.`)
+    }
+    return folder
+  }
+
+  async function readProjectSpotTarget(): Promise<ProToolsTarget> {
+    const target = await readSpotTarget()
+    await requireProjectSession(target.sessionPath ?? '')
+    return target
+  }
+
+  function placeTransfer(transfer: ProToolsTransfer, targetToken?: string): Promise<ProToolsPlacement> {
+    const [file] = transfer.files
+    return callSpotHelper([
+      file.path, String(transfer.profile.sampleRate), String(transfer.profile.bitDepth),
+      String(file.channels), String(file.channelMask), ...(targetToken ? [targetToken] : [])
+    ])
+  }
+
+  ipcMain.handle('protools:spot-available', spotAvailable)
+  ipcMain.handle('protools:spot-target', readProjectSpotTarget)
+  ipcMain.handle('protools:quick-spot', async (_event, input: QuickSpotRequest, token: string) => {
+    if (spotting || preparingTransfer) throw new Error('A Pro Tools transfer is already in progress.')
+    spotting = true
+    let stage: string | undefined
+    let removeStage = true
+    try {
+      const target = await readProjectSpotTarget()
+      if (!target.name || !target.position || !target.channels || token !== target.token) {
+        throw new Error('The Pro Tools target changed. Refresh the target before placing.')
+      }
+      const request: ProToolsTransferRequest = {
+        sourcePath: input.sourcePath,
+        region: input.region,
+        profile: { sampleRate: target.sampleRate, bitDepth: target.bitDepth, channels: 'interleaved' }
+      }
+      validateProToolsTransfer(request)
+      if (!currentCatalog || !getSoundByPath(currentCatalog.db, request.sourcePath)) {
+        throw new Error('Choose a file from the active catalog.')
+      }
+      await requireCatalogMedia(request.sourcePath)
+      stage = await mkdtemp(join(tmpdir(), 'slip-sound-spot-'))
+      const processing = input.processing && input.excludeFades ? withoutFades(input.processing) : input.processing
+      const transfer = await prepareProToolsTransfer(request, stage, processing)
+      if (transfer.files[0].channels !== target.channels) {
+        throw new Error('The WAV channel layout does not match the selected Pro Tools track.')
+      }
+      removeStage = false
+      try {
+        const result = await placeTransfer(transfer, token)
+        removeStage = Boolean(result.message || result.retryable)
+        if (result.message && !result.error) {
+          await runSpotHelper('/usr/bin/open', ['-b', 'com.avid.ProTools'], { timeout: 5000 })
+            .catch(error => console.warn('Could not bring Pro Tools to the foreground', error))
+        }
+        return result
+      } catch {
+        return { error: 'Placement status unknown. Check the Pro Tools Clip List and timeline.', retryable: false }
+      }
+    } finally {
+      spotting = false
+      if (stage && removeStage) await rm(stage, { recursive: true, force: true, maxRetries: 3 }).catch(console.error)
+    }
+  })
+
+  ipcMain.handle('protools:spot', async (_event, id: string) => {
+    if (!spotAvailable()) throw new Error('Launch Slip Sound with the local Pro Tools helper.')
+    const transfer = preparedTransfers.get(id)
+    if (!transfer || transfer.files.length !== 1) throw new Error('Prepare a single interleaved WAV.')
+    if (spotting || spotAttempts.has(transfer)) throw new Error('Check Pro Tools for the existing placement attempt.')
+    const [file] = transfer.files
+    const current = lstatSync(file.path)
+    if (!current.isFile() || current.size !== file.bytes) throw new Error('Prepare the transfer again. The WAV changed.')
+    spotting = true
+    try {
+      const target = activeProject?.sessionPath ? await readProjectSpotTarget() : undefined
+      spotAttempts.add(transfer)
+      const result = await placeTransfer(transfer, target?.token)
+      if (result.retryable) spotAttempts.delete(transfer)
+      return result
+    } catch (error) {
+      if (!spotAttempts.has(transfer)) throw error
+      return { error: 'Placement status unknown. Check the Pro Tools Clip List and timeline.', retryable: false }
+    } finally {
+      spotting = false
+    }
+  })
+
+  ipcMain.handle('protools:reveal', (_event, id: string) => {
+    const transfer = preparedTransfers.get(id)
+    if (!transfer) throw new Error('Prepare a Pro Tools transfer first')
+    return shell.openPath(transfer.folder)
+  })
+
+  ipcMain.on('protools:drag', (event, id: string) => {
+    const transfer = preparedTransfers.get(id)
+    if (!transfer) {
+      event.sender.send('protools:drag-error', 'Prepare a Pro Tools transfer first.')
+      return
+    }
+    try {
+      const files = transfer.files.map(file => {
+        const current = lstatSync(file.path)
+        if (!current.isFile() || current.size !== file.bytes) {
+          throw new Error('Transfer files changed. Prepare the transfer again.')
+        }
+        return file.path
+      })
+      event.sender.startDrag({
+        file: files[0], files, icon: nativeImage.createFromPath(icon).resize({ width: 32, height: 32 })
+      })
+    } catch (error) {
+      event.sender.send('protools:drag-error', String(error))
+    }
+  })
+
   ipcMain.handle('sounds:export-batch', async (event, params: ExportBatchParams) => {
     if (!mainWindow) return { canceled: true, results: [] }
     const { files, format, sampleRate, bitDepth, oggQuality, naming, baseName, processing } = params
 
-    const lastFolder = getLastExportFolder()
-    const dirResult = await dialog.showOpenDialog(mainWindow, {
+    const lastFolder = activeProject ? activeProject.destination : getLastExportFolder()
+    const automaticFolder = format === 'wav' ? await sessionAudioFiles() : undefined
+    const destFolder = automaticFolder ?? (await dialog.showOpenDialog(mainWindow, {
       properties: ['openDirectory', 'createDirectory'],
       title: 'Choose export destination folder',
       ...(lastFolder && existsSync(lastFolder) ? { defaultPath: lastFolder } : {})
-    })
-    if (dirResult.canceled || dirResult.filePaths.length === 0) return { canceled: true, results: [] }
-    const destFolder = dirResult.filePaths[0]
-    setLastExportFolder(destFolder)
+    })).filePaths[0]
+    if (!destFolder) return { canceled: true, results: [] }
+    if (!automaticFolder && !activeProject) setLastExportFolder(destFolder)
 
     const results: ExportBatchFileResult[] = []
     const usedNames = new Set<string>()

@@ -59,7 +59,7 @@ export function ContextMenu(props: ContextMenuProps): JSX.Element {
         <div
           id={props.id}
           ref={menu}
-          class="absolute z-50 min-w-60 max-w-80 bg-[#32353a] border border-[#1c1d1f] rounded-[3px] p-1 text-md select-none"
+          class="absolute z-50 min-w-60 max-w-80 bg-[#4a5562] border border-[#535f6c] rounded-[3px] p-1 text-md select-none"
           style={{
             left: `${pos().left}px`,
             top: `${pos().top}px`,
@@ -70,7 +70,7 @@ export function ContextMenu(props: ContextMenuProps): JSX.Element {
           <For each={props.items}>
             {(item) => {
               if (item.isDivider) {
-                return <div class="h-px bg-[#1c1d1f] my-1" />;
+                return <div class="h-px bg-[#535f6c] my-1" />;
               }
 
               const Icon = item.icon;
@@ -88,7 +88,7 @@ export function ContextMenu(props: ContextMenuProps): JSX.Element {
                       ? 'opacity-40 pointer-events-none'
                       : item.danger
                         ? 'text-red-300 hover:bg-red-500/20'
-                        : 'text-[#f0f3f6] hover:bg-[#007acc] hover:text-white'
+                        : 'text-[#eff4f8] hover:bg-[#aac0d3] hover:text-[#212a33]'
                   }`}
                 >
                   <div class="flex items-center gap-2 min-w-0">

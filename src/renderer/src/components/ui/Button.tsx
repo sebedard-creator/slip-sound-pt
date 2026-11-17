@@ -20,27 +20,27 @@ export function Button(rawProps: ButtonProps) {
 
   const variantClasses = () => {
     if (props.active) {
-      return 'bg-[#007acc] text-white border border-[#005f9e] shadow-[0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] font-semibold';
+      return 'bg-[#aac0d3] text-[#212a33] border border-[#475d71] shadow-[0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] font-semibold';
     }
     switch (props.variant) {
       case 'primary':
-        return 'bg-[#007acc] hover:bg-[#0088e0] active:bg-[#0062a3] text-white border border-[#005f9e] shadow-[0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] font-semibold';
+        return 'bg-[#aac0d3] hover:bg-[#c2d3e2] active:bg-[#94adc3] text-[#212a33] border border-[#475d71] shadow-[0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] font-semibold';
       case 'ghost':
-        return 'bg-transparent hover:bg-white/10 active:bg-black/20 text-[#f0f3f6] border border-transparent';
+        return 'bg-transparent hover:bg-white/10 active:bg-black/20 text-[#eff4f8] border border-transparent';
       case 'outline':
-        return 'bg-transparent hover:bg-[#383b40] text-[#f0f3f6] border border-[#1c1d1f] hover:border-[#2a2d32]';
+        return 'bg-transparent hover:bg-[#505d6b] text-[#eff4f8] border border-[#535f6c] hover:border-[#2a2d32]';
       case 'accent':
-        return 'bg-[#007acc] hover:bg-[#0088e0] active:bg-[#0062a3] text-white border border-[#005f9e] shadow-[0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] font-semibold';
+        return 'bg-[#aac0d3] hover:bg-[#c2d3e2] active:bg-[#94adc3] text-[#212a33] border border-[#475d71] shadow-[0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] font-semibold';
       case 'default':
       default:
-        return 'bg-[#383b40] hover:bg-[#444850] active:bg-[#2c2e33] text-[#f0f3f6] border border-[#1c1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)]';
+        return 'bg-[#505d6b] hover:bg-[#5c6b7b] active:bg-[#46515d] text-[#eff4f8] border border-[#535f6c] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)]';
     }
   };
 
   return (
     <button
       type="button"
-      class={`inline-flex items-center justify-center font-medium transition-all select-none rounded-[3px] focus:outline-none focus:ring-1 focus:ring-[#007acc] disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${sizeClasses} ${variantClasses()} ${rawProps.class || ''}`}
+      class={`inline-flex items-center justify-center font-medium transition-all select-none rounded-[var(--ui-radius)] focus:outline-none focus:ring-1 focus:ring-[#aac0d3] disabled:opacity-40 disabled:pointer-events-none cursor-pointer ${sizeClasses} ${variantClasses()} ${rawProps.class || ''}`}
       {...rest}
     >
       {props.icon && <span class="shrink-0 flex items-center">{props.icon}</span>}
