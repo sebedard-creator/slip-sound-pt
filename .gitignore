@@ -2,6 +2,8 @@ node_modules
 dist
 out
 .DS_Store
+._*
+__MACOSX/
 .eslintcache
 *.log*
 */settings.local.json
@@ -40,6 +42,8 @@ venv/
 *.db-wal
 *.db-shm
 prefs.json
+processing-presets.json
+mcp-connection.json
 __pycache__/
 
 # Audio media, DAW sessions and export folders
