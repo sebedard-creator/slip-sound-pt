@@ -359,7 +359,7 @@ it('refreshes unchanged v6 files once, preserves legitimate cached categories/ID
   let db = openDatabase(root)
   try {
     await reindexFolder(db, root)
-    const before = searchSounds(db, { query: '' })
+    const before = searchSounds(db, { query: '', sortBy: 'filename' })
     db.exec('UPDATE sounds SET catalog_version = 6, popularity = 37')
     db.prepare(
       "UPDATE sounds SET category = 'Uncategorized', confidence = 0, metadata_json = ?, metadata_text = '' WHERE filename = 'a.wav'"
