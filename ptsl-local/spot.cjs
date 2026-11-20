@@ -1,6 +1,6 @@
 const {execFileSync} = require('node:child_process');
 const {existsSync, realpathSync} = require('node:fs');
-const {dirname, join, relative, isAbsolute, sep} = require('node:path');
+const {basename, dirname, join, relative, isAbsolute, sep} = require('node:path');
 function proToolsVersion() {
   try {
     const version = execFileSync('/usr/libexec/PlistBuddy', [
@@ -17,6 +17,19 @@ const legacyHelper = join(__dirname, 'pro-tools-spot-legacy');
 if (process.argv[2] === '--capabilities') {
   console.log(JSON.stringify({version, directSpot: Boolean(version) && (!legacy || existsSync(legacyHelper))}));
   process.exit(0);
+}
+const {readMediaIdentity, assertMediaIdentity, copyUniqueMedia} = require('./media-identity.cjs');
+let lastProgressTime = 0;
+function reportProgress(phase, message, completed, total, unit) {
+  if (!process.stderr?.write) return;
+  const now = Date.now();
+  if (phase === 'verify' && completed !== 0 && completed !== total && now - lastProgressTime < 100) return;
+  lastProgressTime = now;
+  process.stderr.write('SLIP_SOUND_PROGRESS ' + JSON.stringify({phase,message,completed,total,unit}) + '\n');
+}
+function verifyMedia(path, identity) {
+  return assertMediaIdentity(path, identity, {onProgress:(completed,total) =>
+    reportProgress('verify', 'Final media verification…', completed, total, 'bytes')});
 }
 const http2 = require('node:http2');
 const server = http2.connect('http://127.0.0.1:31416');
@@ -86,8 +99,18 @@ async function call(command, body) {
   return JSON.parse(result[2]?.toString() || '{}');
 }
 let importStarted = false;
+let placedChannels = 0;
+let totalChannels = 0;
 async function spot() {
-  const [wav, sampleRate, bitDepth, channelCount, channelMask, expectedTarget, frames] = process.argv.slice(2);
+  const stacking = process.argv[2] === '--stack';
+  const [wav, sampleRate, bitDepth, channelCount, channelMask, expectedTarget, frames, sourceStart = '0', sourceEnd = frames, identityJson] = process.argv.slice(stacking ? 3 : 2);
+  const stack = stacking ? JSON.parse(wav) : null;
+  if (stacking && (!Array.isArray(stack) || stack.length < 2 || stack.length > 32 ||
+      stack.some(path => typeof path !== 'string' || !isAbsolute(path)) || new Set(stack).size !== stack.length ||
+      channelCount !== '1' || channelMask !== '4' || !expectedTarget)) {
+    throw Error('Expected 2 to 32 distinct mono WAVs and a captured Pro Tools target.');
+  }
+  totalChannels = stack?.length || 0;
   const pathOnly = wav === '--session-path';
   const inspecting = pathOnly || wav === '--session';
   const formats = legacy ? {1:'TF_Mono', 2:'TF_Stereo', 6:'TF_5_1'} : {1:'TFormat_Mono', 2:'TFormat_Stereo', 6:'TFormat_5_1'};
@@ -107,9 +130,9 @@ async function spot() {
   if (!session) throw Error('Could not connect to Pro Tools.');
   if (pathOnly) {
     const {session_path} = await call(43);
-    return {sessionPath: session_path?.path};
+    return {sessionPath: session_path?.path ? realpathSync(session_path.path) : undefined};
   }
-  async function target() {
+  async function target(ownSelection) {
     const {session_path} = await call(43);
     const {sample_rate} = await call(35);
     const {current_setting} = await call(36);
@@ -128,7 +151,17 @@ async function spot() {
     const audioType = legacy ? 'TT_Audio' : 'TType_Audio';
     const rate = Number(String(sample_rate).replace(/^(SR_|SRate_)/, ''));
     const depth = depths[current_setting];
-    const position = /^\d+$/.test(in_time) && in_time === out_time ? in_time : null;
+    const validSelection = /^\d+$/.test(in_time) && /^\d+$/.test(out_time) && BigInt(out_time) >= BigInt(in_time);
+    let position = validSelection ? in_time : null;
+    let selectionEnd = validSelection ? out_time : null;
+    // Spot may select its newly placed region or collapse the cursor at its end.
+    // Accept only those exact states from our preceding send; other moves abort.
+    if (ownSelection && ((in_time === ownSelection.start && out_time === ownSelection.start) ||
+        (in_time === ownSelection.start && out_time === ownSelection.end) ||
+        (in_time === ownSelection.end && out_time === ownSelection.end))) {
+      position = ownSelection.start;
+      selectionEnd = ownSelection.originalEnd;
+    }
     if (legacy) {
       const {edit_mode_options} = await call(79);
       if (!edit_mode_options?.link_track_and_edit_selection || !edit_mode_options?.link_timeline_and_edit_selection) {
@@ -138,23 +171,25 @@ async function spot() {
       if (transport.current_setting !== 'TS_TransportStopped') throw Error('Stop Pro Tools before placing audio.');
     }
     if (!session_path?.path) throw Error('Open a saved Pro Tools session.');
+    const sessionPath = realpathSync(session_path.path);
     if (inspecting) {
       const track = selected.length === 1 && selected[0].type === audioType ? selected[0] : null;
       return {
-        sessionPath: session_path.path,
+        sessionPath,
         sampleRate: rate,
         bitDepth: depth,
         name: track?.name ?? null,
         channels: Object.entries(formats).find(([, value]) => value === track?.format)?.[0] * 1 || null,
         position,
-        requiresPersistentSource: legacy,
-        token: JSON.stringify([session_path.path, track?.id, in_time, sample_rate, current_setting])
+        selectionEnd,
+        requiresPersistentSource: true,
+        token: JSON.stringify([sessionPath, track?.id, position, selectionEnd, sample_rate, current_setting])
       };
     }
     if (rate !== Number(sampleRate) || depth !== expectedDepth) {
       throw Error('Match the Pro Tools session format (' + rate + ' Hz, ' + depth + ').');
     }
-    if (!position) throw Error('Place a single edit cursor in Pro Tools.');
+    if (!position) throw Error('Choose an edit cursor or time selection in Pro Tools.');
     if (selected.length !== 1 || selected[0].type !== audioType || selected[0].format !== format || !selected[0].id) {
       const layout = {1:'mono', 2:'stereo', 6:'5.1'}[channelCount];
       const compatible = track_list.filter(track => track.type === audioType && track.format === format);
@@ -162,8 +197,8 @@ async function spot() {
       throw Error('Select one ' + layout + ' audio track by clicking its name in Pro Tools.' +
         (names ? ' Compatible tracks: ' + names + '.' : ' Create a ' + layout + ' audio track first.'));
     }
-    return {position:in_time, track:selected[0].id, name:selected[0].name, path:session_path.path,
-      token:JSON.stringify([session_path.path, selected[0].id, in_time, sample_rate, current_setting])};
+    return {position, selectionEnd, selectionStart:in_time, track:selected[0].id, name:selected[0].name, path:sessionPath,
+      token:JSON.stringify([sessionPath, selected[0].id, position, selectionEnd, sample_rate, current_setting])};
   }
   const before = await target();
   if (inspecting) return {target:before};
@@ -171,57 +206,205 @@ async function spot() {
   if (expectedTarget && expectedTarget !== before.token) {
     throw Error('The Pro Tools target changed. Refresh the target before placing.');
   }
+  const sessionAudioFolder = realpathSync(join(dirname(before.path), 'Audio Files'));
+  const mediaFrames = Number(frames);
+  const startFrame = Number(sourceStart);
+  const availableEnd = Number(sourceEnd);
+  if (!Number.isSafeInteger(mediaFrames) || mediaFrames < 1 || !Number.isSafeInteger(startFrame) ||
+      !Number.isSafeInteger(availableEnd) || startFrame < 0 || availableEnd <= startFrame || availableEnd > mediaFrames) {
+    throw Error('Invalid source region within the complete prepared WAV.');
+  }
+  const fillLength = BigInt(before.selectionEnd) - BigInt(before.position);
+  const sampleCount = fillLength > 0n
+    ? Math.min(availableEnd - startFrame, Number(fillLength > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : fillLength))
+    : availableEnd - startFrame;
+  const stopFrame = startFrame + sampleCount;
+  if (legacy && stopFrame > 2147483647) {
+    throw Error('This source region is too long for the Pro Tools 2024.3 Spot protocol range.');
+  }
+  const expectedIdentities = identityJson ? JSON.parse(identityJson) : null;
+  if (expectedIdentities && (!Array.isArray(expectedIdentities) || expectedIdentities.length !== (stacking ? stack.length : 1))) {
+    throw Error('Invalid prepared media fingerprints.');
+  }
+  async function expectedIdentity(path, index) {
+    const identity = expectedIdentities?.[index] ?? await readMediaIdentity(path);
+    await verifyMedia(path, identity);
+    return identity;
+  }
+  async function verifiedImport(path, identity, usedIds = new Set()) {
+    async function attempt(input) {
+      await verifyMedia(input, identity);
+      const inSession = dirname(input) === sessionAudioFolder;
+      reportProgress('place', 'Waiting for Pro Tools to import the media…');
+      importStarted = true;
+      const imported = await call(123, {file_list:[input],
+        audio_operations:inSession ? 'AOperations_AddAudio' : 'AOperations_CopyAudio',
+        ...(!inSession ? {destination_path:sessionAudioFolder} : {})});
+      const files = imported.file_list?.flatMap(entry => entry.destination_file_list || []) || [];
+      const ids = files.flatMap(file => file.clip_id_list || []);
+      if (imported.failure_list?.length || !files.length || ids.length !== Number(channelCount) ||
+          ids.some(id => !id || usedIds.has(id)) || new Set(ids).size !== ids.length) {
+        throw Object.assign(new Error('Pro Tools did not return distinct, verifiable clip IDs.'), {code:'MEDIA_IDENTITY_UNVERIFIED'});
+      }
+      const checked = new Set();
+      try {
+        for (const file of files) {
+          if (!file.file_path) throw Error('No media reference path.');
+          const actual = realpathSync(file.file_path);
+          if (dirname(actual) !== sessionAudioFolder || (!inSession && actual === input)) throw Error('Invalid session reference.');
+          if (!checked.has(actual)) {
+            await verifyMedia(actual, identity);
+            checked.add(actual);
+          }
+        }
+      } catch (cause) {
+        throw Object.assign(new Error('Pro Tools returned an unverified media reference (session Audio Files path or content mismatch).', {cause}),
+          {code:'MEDIA_IDENTITY_UNVERIFIED'});
+      }
+      return files;
+    }
+    try { return await attempt(path); }
+    catch (error) {
+      if (error.code !== 'MEDIA_IDENTITY_UNVERIFIED') throw error;
+      // Only this not-yet-spotted channel is retried. A fresh unique name avoids
+      // any filename-based reuse in the Clip List; the source must still match.
+      reportProgress('place', 'Creating a fresh verified session copy…');
+      const fresh = await copyUniqueMedia(path, sessionAudioFolder, identity);
+      return attempt(fresh.path);
+    }
+  }
+  async function regionClips(files, originalIds, path) {
+    if (startFrame === 0 && stopFrame === mediaFrames) return originalIds;
+    const info = [];
+    let destinationChannel = 0;
+    for (const file of files) {
+      if (!file.file_id || !file.clip_id_list?.length) throw Error('Pro Tools did not identify the full source media.');
+      for (let channel = 0; channel < file.clip_id_list.length; channel++) {
+        const start = {position:startFrame, time_type:'BTType_Samples'};
+        const end = {position:stopFrame, time_type:'BTType_Samples'};
+        info.push({file_id:file.file_id, src_start_point:start, src_end_point:end, src_sync_point:start,
+          start_point:start, end_point:end, src_channel:{index:channel}, dst_channel:{index:destinationChannel++}});
+      }
+    }
+    const stem = {1:'SFormat_Mono', 2:'SFormat_Stereo', 6:'SFormat_5_1'}[channelCount];
+    reportProgress('place', 'Creating the editable region in Pro Tools…');
+    const created = await call(127, {clip_list:[{name:basename(path, '.wav'), channel_format:stem, clip_info:info}]});
+    const ids = created.clip_list?.flatMap(clip => clip.clip_ids || []) || [];
+    if (created.clip_list?.length !== 1 || !ids.length || ids.length > Number(channelCount) ||
+        ids.some(id => !id) || new Set(ids).size !== ids.length) throw Error('Pro Tools did not return the new region IDs.');
+    return ids;
+  }
+  if (stacking) {
+    const sources = stack.map(path => realpathSync(path));
+    if (new Set(sources).size !== sources.length) throw Error('Stacked channels must use distinct WAVs.');
+    let authorization;
+    const identities = [];
+    const options = {encoding:'utf8', timeout:70000, maxBuffer:256 * 1024};
+    if (legacy) {
+      for (const source of sources) {
+        const localPath = relative(sessionAudioFolder, source);
+        if (!localPath || localPath === '..' || localPath.startsWith('..' + sep) || isAbsolute(localPath)) {
+          throw Error('Prepare every channel in the session Audio Files folder before placing.');
+        }
+      }
+      for (const [index, source] of sources.entries()) identities.push(await expectedIdentity(source, index));
+      reportProgress('place', 'Waiting for Pro Tools authorization…');
+      authorization = JSON.parse(execFileSync(legacyHelper, ['--authorize'], options));
+      if (authorization.error) return authorization;
+      if (!authorization.authorized || !Number.isInteger(authorization.pid) || authorization.pid < 1) {
+        throw Error('Could not authorize the Pro Tools Spot connection.');
+      }
+    }
+    const ownSelection = {start:before.position, end:String(BigInt(before.position) + BigInt(sampleCount)),
+      originalEnd:before.selectionEnd};
+    const importedIds = new Set();
+    for (const [index, source] of sources.entries()) {
+      const current = await target(placedChannels ? ownSelection : undefined);
+      if (current.token !== before.token) throw Error('The Pro Tools target changed during channel placement.');
+      if (legacy) {
+        // SMSt is a signed offset from the current insertion. Compensate only
+        // for the exact cursor/selection transition caused by our previous Spot.
+        const offset = String(BigInt(before.position) - BigInt(current.selectionStart));
+        await verifyMedia(source, identities[index]);
+        reportProgress('place', `Placing channel ${index + 1}/${sources.length} in Pro Tools…`, placedChannels, sources.length, 'channels');
+        importStarted = true;
+        const nativeArgs = [source, String(stopFrame), String(authorization.pid), offset];
+        if (startFrame) nativeArgs.push(String(startFrame));
+        const result = JSON.parse(execFileSync(legacyHelper, nativeArgs, options));
+        if (result.error || !result.message) {
+          return {error:`${placedChannels} of ${sources.length} channels confirmed. ${result.error || 'Placement status unknown.'} Check the Clip List and timeline.`,
+            retryable:placedChannels === 0 && result.retryable === true};
+        }
+      } else {
+        const identity = await expectedIdentity(source, index);
+        const files = await verifiedImport(source, identity, importedIds);
+        let clips = files.flatMap(file => file.clip_id_list || []);
+        if (files.length !== 1 || clips.length !== 1 || importedIds.has(clips[0])) {
+          throw Error('Pro Tools did not confirm a distinct mono clip for this channel.');
+        }
+        importedIds.add(clips[0]);
+        clips = await regionClips(files, clips, source);
+        if ((await target(placedChannels ? ownSelection : undefined)).token !== before.token) {
+          throw Error('The Pro Tools target changed during import.');
+        }
+        await call(124, {src_clips:clips, dst_track_id:before.track,
+          dst_location_data:{location_type:'SLType_Start', location:{time_type:'TLType_Samples', location:before.position}}});
+      }
+      placedChannels++;
+      reportProgress('place', `Confirmed ${placedChannels}/${sources.length} channels.`, placedChannels, sources.length, 'channels');
+    }
+    return {message:`Placed ${placedChannels} channels on ${before.name} at sample ${before.position}, in source order.`,
+      retryable:false};
+  }
   if (legacy) {
     if (!expectedTarget) throw Error('Refresh the Pro Tools target before placing.');
-    const sampleCount = Number(frames);
-    if (!Number.isSafeInteger(sampleCount) || sampleCount < 1 || sampleCount > 2147483647) {
-      throw Error('This audio is too long for the Pro Tools 2024.3 Spot protocol. Use manual WAV export.');
-    }
-    const audioFolder = realpathSync(join(dirname(before.path), 'Audio Files'));
     const source = realpathSync(wav);
-    const localPath = relative(audioFolder, source);
+    const localPath = relative(sessionAudioFolder, source);
     if (!localPath || localPath === '..' || localPath.startsWith('..' + sep) || isAbsolute(localPath)) {
       throw Error('Prepare this WAV in the session Audio Files folder before placing it.');
     }
     const options = {encoding:'utf8', timeout:70000, maxBuffer:256 * 1024};
+    const identity = await expectedIdentity(source, 0);
+    reportProgress('place', 'Waiting for Pro Tools authorization…');
     const authorization = JSON.parse(execFileSync(legacyHelper, ['--authorize'], options));
     if (authorization.error) return authorization;
     if (!authorization.authorized || !Number.isInteger(authorization.pid) || authorization.pid < 1) {
       throw Error('Could not authorize the Pro Tools Spot connection.');
     }
     // Consent can take time. Re-read the session, selected track and cursor after the prompt.
+    reportProgress('place', 'Rechecking the Pro Tools session and target…');
     if ((await target()).token !== before.token) throw Error('The Pro Tools target changed. Refresh the target before placing.');
     // The legacy Apple Event references this persistent WAV; it does not promise an independent copy.
+    await verifyMedia(source, identity);
+    reportProgress('place', 'Waiting for Pro Tools to place the clip…');
     importStarted = true;
-    return JSON.parse(execFileSync(legacyHelper, [source, String(sampleCount), String(authorization.pid)], options));
+    const nativeArgs = [source, String(stopFrame), String(authorization.pid)];
+    if (startFrame) nativeArgs.push('0', String(startFrame));
+    const result = JSON.parse(execFileSync(legacyHelper, nativeArgs, options));
+    if (result.message && !result.error) reportProgress('place', 'Pro Tools confirmed the clip.', 1, 1, 'channels');
+    return result;
   }
-  importStarted = true;
-  const imported = await call(123, {file_list:[wav], audio_operations:'AOperations_CopyAudio'});
-  const files = imported.file_list?.flatMap(entry => entry.destination_file_list || []) || [];
-  const clips = files.flatMap(file => file.clip_id_list || []);
-  if (imported.failure_list?.length || !files.length || clips.length !== Number(channelCount) ||
-      clips.some(id => !id) || new Set(clips).size !== clips.length) {
-    throw Error('Pro Tools did not return the expected clip IDs for the imported WAV.');
-  }
-  if (expectedTarget) {
-    const source = realpathSync(wav);
-    if (files.some(file => !file.file_path || realpathSync(file.file_path) === source)) {
-      throw Error('Pro Tools did not confirm an independent audio copy.');
-    }
-  }
+  const source = realpathSync(wav);
+  const identity = await expectedIdentity(source, 0);
+  const files = await verifiedImport(source, identity);
+  let clips = files.flatMap(file => file.clip_id_list || []);
+  clips = await regionClips(files, clips, wav);
   const current = await target();
   if (current.token !== before.token) {
     throw Error('The Pro Tools target changed during import.');
   }
+  reportProgress('place', 'Waiting for Pro Tools to place the clip…');
   await call(124, {
     src_clips:clips, dst_track_id:before.track,
     dst_location_data:{location_type:'SLType_Start', location:{time_type:'TLType_Samples', location:before.position}}
   });
+  reportProgress('place', 'Pro Tools confirmed the clip.', 1, 1, 'channels');
   return {message:'Placed on ' + before.name + ' at sample ' + before.position + '.'};
 }
 spot().then(result => {
   console.log(JSON.stringify({...result, retryable:result.retryable === true}));
 }).catch(error => {
   const suffix = importStarted ? ' Check the Pro Tools Clip List and timeline before preparing another transfer.' : '';
-  console.log(JSON.stringify({error:error.message + suffix, retryable:!importStarted}));
+  const progress = totalChannels && importStarted ? `${placedChannels} of ${totalChannels} channels confirmed. ` : '';
+  console.log(JSON.stringify({error:progress + error.message + suffix, retryable:!importStarted}));
 }).finally(() => server.destroy());

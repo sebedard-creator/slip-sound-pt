@@ -81,9 +81,9 @@ export default function WebSoundSearch(props: { active: boolean }) {
         void search(1)
       }}>
         <input id="web-sound-query" aria-label="Search web sounds" placeholder="Search web sounds…" maxLength={200}
-          class="flex-1 min-w-52 rounded bg-[#333d48] px-3 py-2" value={query()} disabled={pending()}
+          class="flex-1 min-w-52 rounded bg-[var(--bg-input)] px-3 py-2" value={query()} disabled={pending()}
           onInput={event => { setQuery(event.currentTarget.value); resetResults() }} />
-        <select aria-label="Web sound source" class="rounded bg-[#333d48] px-2 py-2"
+        <select aria-label="Web sound source" class="rounded bg-[var(--bg-input)] px-2 py-2"
           value={source()} disabled={pending()} onChange={event => {
             setSource(event.currentTarget.value as WebSoundSource)
             resetResults()
@@ -107,7 +107,7 @@ export default function WebSoundSearch(props: { active: boolean }) {
       <Show when={searched() && !sounds().length && !pending()}>
         <p>No sounds with the selected licenses on the pages searched.</p>
       </Show>
-      <ul class="divide-y divide-[#616f7e]">
+      <ul class="divide-y divide-[var(--border-control)]">
         <For each={sounds()}>{sound => (
           <li class="flex items-center justify-between gap-3 py-2">
             <div class="min-w-0">

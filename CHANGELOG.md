@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.1 — 2026-11-20 — Personal Soundminer workflow beta
+
+This beta reaches feature parity with the maintainer's personal Soundminer workflow: local-library search, multichannel audition and direct placement into Pro Tools.
+
+- Local Libraries replaces saved Projects, with offline browsing, reconnection, incremental reindexing and confirmed removal with optional catalog-only deletion.
+- Indexed SQLite search and sorting support large catalogs, with virtualized rows, permanent infinite scrolling, complete Home/End navigation and resizable metadata columns.
+- Boolean search supports grouped comma/OR alternatives, AND, NOT, trailing prefix wildcards and quoted exact words/phrases. Four characters trigger automatic search; Enter also submits shorter complete expressions.
+- Expanded read-only Soundminer SMED, ID3 and iXML metadata indexing recovers Description, Category, Library and Source. Compatible stereo/5.1 split WAV sets appear as one logical sound.
+- Compact cached waveform overviews, up to eight visible channel lanes, visual normalization, a resizable preview dock, windowed long-file playback and initial digital-silence skipping improve auditioning.
+- Live varispeed (-99% to +100%), preview volume up to 200%, Option-click resets and Sum to Mono share the compact audition controls. Varispeed and mono summing apply to generated media.
+- Prepare & Spot follows the active saved Pro Tools session, retains full handles, fills time selections up to the available source length and stacks discrete stereo/poly channels on mono tracks.
+- Stable media UIDs and verified smart transfer reuse interleaved/split session media, including after Pro Tools appends its import metadata. Progress, safe preparation cancellation, target checks and conservative identity verification remain active.
+- Local Popularity increments once per confirmed Spot; session-only highlights mark successfully sent sounds. Generated media names use metadata with a 150-character total limit.
+- The charcoal interface removes unused Effects, Slice, Loop, manual-export and drag-out tools, keeping Prepare & Spot as the library delivery action.
+- README rewritten with an application screenshot, current functionality, installation guidance and both upstream sources credited.
+
+Validated target: Intel macOS 12.7.6 and Pro Tools Ultimate 2024.3.1. Upgrading from the 1.0.0 baseline requires one Reindex Library pass for the expanded metadata and split grouping; existing records and Popularity are preserved.
+
 ## 1.0.0 — 2026-11-17 — Slip Sound Seb baseline
 
 First baseline release of this fork, derived from the GuillaumeAZ codebase and the original Slip Sound 2.3.0.
@@ -115,12 +133,14 @@ The entries below document the upstream Slip Sound release history.
 ## v1.1.0
 
 ### Added
+
 - Global Ctrl/Cmd+A shortcut: `selectAllFiltered()` selects every sound matching active filters, not just visible/loaded rows.
 - Transactional bulk category APIs (`setCategories`, `clearCategories`) in `src/main/db.ts`, wired through IPC (`src/main/index.ts`) and preload (`src/preload/index.ts`) for efficient large-selection edits.
 - Ctrl/Cmd+A shortcut documented in README and in-app HelpModal.
 - Unit tests for select-all and filtered selection behavior.
 
 ### Changed
+
 - Multi-selection storage switched from index-based `Set<number>` to path-keyed `Map<string, SoundRow>`, so selection, drag, export, and category operations work correctly across infinite scroll, including unloaded items.
 - Select-all guarded by a `selectAllSeq` counter to avoid race conditions from rapid/concurrent triggers.
 - CI/CD: pull requests now only run a simple check (install, tests, build) instead of full packaging.

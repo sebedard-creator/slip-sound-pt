@@ -22,10 +22,10 @@ export function IconButton(rawProps: IconButtonProps) {
     <button
       type="button"
       title={props.tooltip}
-      class={`inline-flex items-center justify-center transition-all select-none border rounded-[var(--ui-radius)] focus:outline-none focus:ring-1 focus:ring-[#aac0d3] cursor-pointer ${sizeClasses} ${
+      class={`inline-flex items-center justify-center transition-all select-none border rounded-[var(--ui-radius)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-color)] cursor-pointer ${sizeClasses} ${
         props.active
-          ? 'bg-[#475d71] text-white border-[#475d71] shadow-[0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] font-semibold'
-          : 'bg-[#505d6b] hover:bg-[#5c6b7b] active:bg-[#46515d] text-[#eff4f8] border-[#535f6c] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)]'
+          ? 'bg-[var(--bg-surface-active)] text-white border-[var(--bg-surface-active)] shadow-[0_1px_2px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] font-semibold'
+          : 'bg-[var(--bg-surface-hover)] hover:bg-[var(--bg-surface-active)] active:bg-[var(--bg-panel-header)] text-[var(--text-main)] border-[var(--border-color)] shadow-[0_1px_2px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.08)]'
       } ${rawProps.class || ''}`}
       {...rest}
     >

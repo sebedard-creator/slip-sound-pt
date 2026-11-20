@@ -61,7 +61,7 @@ int main(int argc, const char *argv[]) {
             return respond(@{@"fileReference": valid, @"status": @(status)});
         }
         BOOL authorize = argc == 2 && strcmp(argv[1], "--authorize") == 0;
-        if (!authorize && argc != 4) return reject(@"Expected a WAV, frame count and authorized Pro Tools process.", YES);
+        if (!authorize && argc != 4 && argc != 5 && argc != 6) return reject(@"Expected a WAV, region end, authorized Pro Tools process and optional placement offset and region start.", YES);
         NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.avid.ProTools"];
         if (apps.count != 1) return reject(@"Open one Pro Tools instance before placing audio.", YES);
         pid_t pid = apps.firstObject.processIdentifier;
@@ -82,6 +82,22 @@ int main(int argc, const char *argv[]) {
         end = NULL;
         long expectedPID = strtol(argv[3], &end, 10);
         if (!end || *end || expectedPID != pid) return reject(@"Pro Tools restarted. Refresh the target before placing.", YES);
+        long sampleOffset = 0;
+        if (argc >= 5) {
+            errno = 0;
+            sampleOffset = strtol(argv[4], &end, 10);
+            if (errno || !end || *end || end == argv[4] || sampleOffset < INT32_MIN || sampleOffset > INT32_MAX) {
+                return reject(@"Invalid Spot sample offset.", YES);
+            }
+        }
+        unsigned long long regionStart = 0;
+        if (argc == 6) {
+            errno = 0;
+            regionStart = strtoull(argv[5], &end, 10);
+            if (errno || !end || *end || end == argv[5] || regionStart >= frames) {
+                return reject(@"Invalid source region start.", YES);
+            }
+        }
         NSString *path = [NSString stringWithUTF8String:argv[1]];
         if (![path isAbsolutePath]) return reject(@"Expected an absolute WAV path.", YES);
         NSURL *url = [NSURL fileURLWithPath:path];
@@ -99,11 +115,11 @@ int main(int argc, const char *argv[]) {
         [event setParamDescriptor:shortValue(-99) forKeyword:'Trak'];
         [event setParamDescriptor:shortValue(1) forKeyword:'FFrm'];
         [event setParamDescriptor:shortValue(0) forKeyword:'TkOf'];
-        [event setParamDescriptor:[NSAppleEventDescriptor descriptorWithInt32:0] forKeyword:'SMSt'];
+        [event setParamDescriptor:[NSAppleEventDescriptor descriptorWithInt32:(int32_t)sampleOffset] forKeyword:'SMSt'];
         [event setParamDescriptor:shortValue(1) forKeyword:'Strm'];
 
         NSAppleEventDescriptor *region = [NSAppleEventDescriptor recordDescriptor];
-        [region setDescriptor:[NSAppleEventDescriptor descriptorWithInt32:0] forKeyword:'Star'];
+        [region setDescriptor:[NSAppleEventDescriptor descriptorWithInt32:(int32_t)regionStart] forKeyword:'Star'];
         [region setDescriptor:[NSAppleEventDescriptor descriptorWithInt32:(int32_t)frames] forKeyword:'Stop'];
         NSData *title = [[path.lastPathComponent stringByDeletingPathExtension]
             dataUsingEncoding:NSISOLatin1StringEncoding allowLossyConversion:YES];

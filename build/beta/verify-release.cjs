@@ -111,12 +111,12 @@ async function emptyProfile(app) {
       const ready = await evaluate('typeof window.api === "object"');
       if (ready.result?.value) {
         result = await evaluate(`(async () => {
-          const [projects, recent, current, presets, mcp] = await Promise.all([
-            window.api.listProjects(), window.api.getRecentFolders(), window.api.getCurrentFolder(),
-            window.api.listPresets(), window.api.getMcpStatus()
+          const [recent, current, mcp] = await Promise.all([
+            window.api.getRecentFolders(), window.api.getCurrentFolder(),
+            window.api.getMcpStatus()
           ]);
-          return { projects: projects.projects.length, recentLibraries: recent.length,
-            openLibrary: current !== null, userPresets: presets.filter(p => p.id.startsWith('user:')).length,
+          return { projectsApiPresent: typeof window.api.listProjects !== 'undefined', recentLibraries: recent.length,
+            openLibrary: current !== null,
             mcpEnabled: mcp.enabled, mcpRunning: mcp.running };
         })()`);
         break;
@@ -125,7 +125,7 @@ async function emptyProfile(app) {
     }
     assert(result && !result.exceptionDetails, 'Could not inspect the empty profile');
     const state = result.result.value;
-    assert.deepEqual(state, { projects: 0, recentLibraries: 0, openLibrary: false, userPresets: 0, mcpEnabled: false, mcpRunning: false });
+    assert.deepEqual(state, { projectsApiPresent: false, recentLibraries: 0, openLibrary: false, mcpEnabled: false, mcpRunning: false });
     return state;
   } finally {
     socket?.close();

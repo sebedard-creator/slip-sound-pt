@@ -7,19 +7,20 @@
 
 /* Slip Sound palette */
 :root {
-  --bg-main: #414a55;
-  --bg-panel: #4a5562;
-  --bg-panel-header: #39434e;
-  --bg-input: #333d48;
-  --border-color: #535f6c;
-  --accent-copper: #f2bf94;
-  --accent-color: #aac0d3;
-  --accent-text: #212a33;
-  --text-main: #eff4f8;
-  --text-muted: #c1cbd5;
+  color-scheme: dark;
+  --bg-main: #000000;
+  --bg-panel: #181818;
+  --bg-panel-header: #101010;
+  --bg-input: #0a0a0a;
+  --border-color: #3c3c3c;
+  --border-control: color-mix(in srgb, var(--text-main) 42%, var(--bg-input));
+  --accent-color: #c4c4c4;
+  --accent-text: #0a0a0a;
+  --text-main: #ededed;
+  --text-muted: #a8a8a8;
   --ui-size: 16px;
   --ui-radius: 6px;
-  --font-main: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-main: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif;
   --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
 
   /* Aliases for SlipSound compatibility */
@@ -33,10 +34,11 @@
   --border-focus: var(--accent-color);
 
   --accent-primary: var(--accent-color);
-  --accent-primary-hover: #c2d3e2;
-  --accent-subtle: rgba(170, 192, 211, 0.15);
+  --accent-primary-hover: color-mix(in srgb, var(--accent-color) 85%, white);
+  --accent-primary-active: color-mix(in srgb, var(--accent-color) 85%, black);
+  --accent-subtle: rgba(196, 196, 196, 0.15);
   --accent-secondary: var(--accent-color);
-  --accent-secondary-subtle: rgba(170, 192, 211, 0.15);
+  --accent-secondary-subtle: var(--accent-subtle);
 
   --text-primary: var(--text-main);
   --text-secondary: var(--text-muted);
@@ -87,7 +89,7 @@ body,
 
 .dcc-scroll::-webkit-scrollbar-thumb,
 ::-webkit-scrollbar-thumb {
-  background: var(--border-color);
+  background: var(--border-control);
   border-radius: 3px;
 }
 
@@ -115,76 +117,106 @@ body,
   animation: spin 1s linear infinite;
 }
 
-.studio-nav {
-  background: #35404b;
-  border-bottom: 1px solid var(--border-color);
-}
-
-.studio-brand {
-  color: var(--accent-copper);
-  font-weight: 700;
-  letter-spacing: -0.025em;
-}
-
-.studio-mark {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-}
-
-.studio-mark i {
-  width: 3px;
-  height: 10px;
-  background: currentColor;
-  border-radius: 2px;
-}
-
-.studio-mark i:nth-child(2) { height: 18px; }
-.studio-mark i:nth-child(3) { height: 13px; }
-
 .studio-tab {
-  padding: 4px 12px;
-  border-radius: 8px;
+  padding: 4px 10px;
+  border-radius: 3px;
+  white-space: nowrap;
   color: var(--text-muted);
 }
 
 .studio-tab:hover { background: var(--bg-surface-hover); }
 
+.studio-tab:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
 .studio-tab[aria-pressed="true"] {
   background: var(--accent-subtle);
-  color: #d7e4ef;
+  color: var(--text-main);
 }
 
 .studio-home {
-  background: radial-gradient(ellipse at 65% 0%, #526171 0, var(--bg-main) 65%);
+  background: var(--bg-main);
 }
 
 .studio-resume {
-  background: linear-gradient(110deg, #515e6c, #455260);
-  border: 1px solid #6e7f90;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
 }
 
 .studio-resume:hover { border-color: var(--accent-color); }
 
 .studio-waveform {
-  background: linear-gradient(#546371, #495765);
+  background: var(--bg-input);
 }
 
 .library-search {
   background: var(--bg-panel-header);
 }
 
+/* Keep the native result scrollbar at the viewport edge, including on macOS. */
+#sound-table-body::-webkit-scrollbar,
+#sound-table-header-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+#sound-table-body::-webkit-scrollbar-track,
+#sound-table-body::-webkit-scrollbar-corner {
+  background: var(--bg-panel-header);
+}
+
+#sound-table-body::-webkit-scrollbar-thumb {
+  background: var(--text-muted);
+  border: 2px solid var(--bg-panel-header);
+  border-radius: 5px;
+  min-height: 24px;
+}
+
+#sound-table-body::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-color);
+}
+
+#sound-table-header-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+/* Subtle result grid follows the same tracks as the header and rows. */
+#sound-table-container {
+  --sound-table-grid-color: color-mix(in srgb, var(--text-main) 7%, transparent);
+}
+
+#sound-table-body [data-idx] {
+  border-bottom-color: var(--sound-table-grid-color);
+}
+
+/* A soft white wash marks successful Spots without obscuring selection or the grid. */
+#sound-table-body [data-spotted="true"] {
+  background-image: linear-gradient(rgb(255 255 255 / 7%), rgb(255 255 255 / 7%));
+}
+
+#sound-table-column-grid > div > span:not(:last-child) {
+  border-right: 1px solid var(--sound-table-grid-color);
+  transform: translateX(6px);
+}
+
+#sound-table-footer {
+  position: relative;
+  z-index: 1;
+  background: var(--bg-main);
+}
+
 .library-search .library-search-field {
   min-height: 42px;
   padding-inline: 12px;
-  border-color: #74869a;
-  background: #495664;
+  border-color: var(--border-control);
+  background: var(--bg-input);
 }
 
 .library-search .library-search-field:focus-within {
-  border-color: var(--accent-copper);
-  --tw-ring-color: var(--accent-copper);
+  border-color: var(--accent-color);
+  --tw-ring-color: var(--accent-color);
 }
 
 .library-search-field input {
@@ -196,11 +228,11 @@ body,
 }
 
 #waveform-prepare-spot-btn {
-  background: var(--accent-copper);
-  border-color: #bd8d68;
-  color: #30231b;
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--accent-text);
 }
 
 #waveform-prepare-spot-btn:hover {
-  background: #ffd2ad;
+  background: var(--accent-primary-hover);
 }

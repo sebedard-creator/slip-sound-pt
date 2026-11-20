@@ -46,7 +46,9 @@ export function ThemeProvider(props: { children: JSX.Element }) {
       '--text-muted': c.textMuted,
       '--ui-size': current.uiSize,
       '--ui-radius': current.uiRadius,
-      '--font-main': current.font === 'JetBrains Mono' ? "'JetBrains Mono', monospace" : current.font === 'Titillium Web' ? "'Titillium Web', sans-serif" : "'Inter', sans-serif",
+      '--font-main': current.font === 'system-ui'
+        ? "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif"
+        : current.font === 'JetBrains Mono' ? "'JetBrains Mono', monospace" : current.font === 'Titillium Web' ? "'Titillium Web', sans-serif" : "'Inter', sans-serif",
       '--font-mono': "'JetBrains Mono', monospace",
     };
   });

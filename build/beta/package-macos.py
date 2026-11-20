@@ -111,6 +111,7 @@ def pack_application(app, compiled):
 
 def finalize_app(app, ffmpeg):
     resources = app / "Contents" / "Resources"
+    shutil.copy2(ROOT / "ptsl-local/media-identity.cjs", resources / "media-identity.cjs")
     verify_monterey_binary(ffmpeg)
     verify_monterey_binary(app / "Contents/MacOS/Slip Sound Beta")
     verify_monterey_binary(app / "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework")

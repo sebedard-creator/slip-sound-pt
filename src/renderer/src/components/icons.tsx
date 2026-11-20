@@ -983,26 +983,3 @@ export function ScissorsIcon(props: IconProps): JSX.Element {
     </svg>
   )
 }
-
-export function RepeatIcon(props: IconProps): JSX.Element {
-  const s = () => props.size ?? defaultProps.size
-  return (
-    <svg
-      width={s()}
-      height={s()}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width={props.strokeWidth ?? defaultProps.strokeWidth}
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      class={props.class}
-      style={props.style}
-    >
-      <path d="m17 2 4 4-4 4" />
-      <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
-      <path d="m7 22-4-4 4-4" />
-      <path d="M21 13v1a4 4 0 0 1-4 4H3" />
-    </svg>
-  )
-}

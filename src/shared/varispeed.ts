@@ -1,0 +1,31 @@
+// Varispeed links speed and pitch. Source regions always use original seconds.
+export const MIN_VARISPEED = 0.01
+export const MAX_VARISPEED = 2
+
+export function validateVarispeed(value: unknown = 1): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < MIN_VARISPEED || value > MAX_VARISPEED) {
+    throw new Error('Varispeed must be between -99% and +100% (0.01 to 2 times normal speed)')
+  }
+  return value
+}
+
+export function varispeedLabel(rate: number): string {
+  const percent = Math.round((validateVarispeed(rate) - 1) * 1000) / 10
+  return `${percent > 0 ? '+' : ''}${percent}%`
+}
+
+export function varispeedSuffix(rate: number): string {
+  return rate === 1 ? '' : `__vs${Number((rate * 100).toFixed(1))}`
+}
+
+// FFmpeg's asetrate accepts an integer sample rate. Keep duration checks in sync.
+export function varispeedSampleRate(rate: number, sourceRate: number): number {
+  validateVarispeed(rate)
+  if (!Number.isSafeInteger(sourceRate) || sourceRate <= 0) throw new Error('Unknown source sample rate')
+  return Math.max(1, Math.round(sourceRate * rate))
+}
+
+export function varispeedFilters(rate: number, sourceRate: number, outputRate: number): string[] {
+  const shifted = varispeedSampleRate(rate, sourceRate)
+  return rate === 1 ? [] : [`asetrate=${shifted}`, `aresample=${outputRate}`]
+}

@@ -1,128 +1,354 @@
-import { For, Show } from 'solid-js';
-import type { SoundRow, SortColumn, SortDir } from '../../../../preload/index';
-import { Button } from '../ui/Button';
-import { IconButton } from '../ui/IconButton';
-import { Badge } from '../ui/Badge';
-import {
-  GripVerticalIcon,
-  DownloadIcon,
-  TagPlusIcon,
-  TagXIcon,
-  XIcon,
-  StarIcon,
-  FileAudioIcon,
-  TagIcon,
-  ClockIcon,
-  SlidersIcon,
-  ActivityIcon,
-  HardDriveIcon,
-  FolderIcon,
-  RefreshCwIcon,
-  SearchIcon,
-  ChevronUpIcon,
-  ChevronDownIcon,
-} from '../icons';
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import type { SoundRow, SortColumn, SortDir } from '../../../../preload/index'
+import { IconButton } from '../ui/IconButton'
+import { XIcon, FileAudioIcon, RefreshCwIcon, SearchIcon } from '../icons'
 
 export interface SoundTableProps {
-  results: SoundRow[];
-  sourceOnline: boolean;
-  hideRowActions?: boolean;
-  selected: number;
-  multiSelected: Map<string, SoundRow>;
-  multiSelectTotalSize: number;
-  sortBy?: SortColumn;
-  sortDir: SortDir;
-  loadingMore: boolean;
-  matchingCount: number;
-  hasMore: boolean;
-  countPending: boolean;
-  infiniteScroll: boolean;
-  listContainerRef?: (el: HTMLDivElement) => void;
-  onListScroll?: (e: Event) => void;
-  onToggleSort: (column: SortColumn) => void;
-  onRowClick: (index: number, e: MouseEvent) => void;
-  onRowDblClick: (index: number, e: MouseEvent) => void;
-  onRowDragStart: (index: number, e: DragEvent) => void;
-  onRowContextMenu: (index: number, e: MouseEvent) => void;
-  onToggleFavorite: (row: SoundRow, e: MouseEvent) => void;
-  onOpenCategoryModal: (row: SoundRow) => void;
-  onRevealRow: (row: SoundRow, e: MouseEvent) => void;
-  onExportRow: (row: SoundRow, e: MouseEvent) => void;
-  onExportSelected: () => void;
-  onCategorizeSelected: () => void;
-  onClearCategorySelected: () => void;
-  onClearMultiSelection: () => void;
-  onLoadMore: () => void;
-  formatDuration: (s?: number | null) => string;
-  formatSize: (bytes?: number | null) => string;
+  results: SoundRow[]
+  resultOffset: number
+  spottedPaths: ReadonlySet<string>
+  sourceOnline: boolean
+  selected: number
+  multiSelected: Map<string, SoundRow>
+  multiSelectTotalSize: number
+  sortBy?: SortColumn
+  sortDir: SortDir
+  loadingMore: boolean
+  matchingCount: number
+  hasMore: boolean
+  countPending: boolean
+  listContainerRef?: (el: HTMLDivElement) => void
+  onListScroll?: (e: Event) => void
+  onToggleSort: (column: SortColumn) => void
+  onRowClick: (index: number, e: MouseEvent) => void
+  onRowDblClick: (index: number, e: MouseEvent) => void
+  onRowContextMenu: (index: number, e: MouseEvent) => void
+  emptyMessage?: string
+  onClearMultiSelection: () => void
+  formatDuration: (s?: number | null) => string
+  formatSize: (bytes?: number | null) => string
 }
 
-const TABLE_GRID = 'grid-cols-[44px_minmax(220px,2fr)_minmax(160px,1.2fr)_105px_95px_115px_100px_76px]';
+export const SOUND_TABLE_COLUMNS = [
+  { id: 'channels', label: 'Channel' },
+  { id: 'description', label: 'Description' },
+  { id: 'category', label: 'Category' },
+  { id: 'library', label: 'Library' },
+  { id: 'duration', label: 'Duration' },
+  { id: 'popularity', label: 'Popularity' },
+  { id: 'source', label: 'Source' },
+  { id: 'filename', label: 'Filename' }
+] as const
 
-const TABLE_GRID_WITHOUT_ACTIONS = 'grid-cols-[44px_minmax(220px,2fr)_minmax(160px,1.2fr)_105px_95px_115px_100px]';
+export const SOUND_ROW_HEIGHT = 20
+const DEFAULT_GRID =
+  '100px minmax(260px,2fr) minmax(160px,1.2fr) minmax(180px,1fr) 105px 120px minmax(160px,1fr) minmax(220px,2fr)'
+const COLUMN_WIDTHS_KEY = 'slipsound:table-column-widths'
+const MIN_COLUMN_WIDTH = 48
+const MAX_COLUMN_WIDTH = 1_000_000
+const isNarrowNumeric = (id: SortColumn) => id === 'channels' || id === 'popularity'
+const minimumWidth = (id: SortColumn) => (isNarrowNumeric(id) ? 20 : MIN_COLUMN_WIDTH)
+const fullHeaderWidth = (id: SortColumn) =>
+  id === 'channels' ? 96 : id === 'popularity' ? 112 : MIN_COLUMN_WIDTH
 
-function SortIcon(props: { column: SortColumn; sortBy?: SortColumn; sortDir: SortDir }) {
-  const isActive = () => props.sortBy === props.column;
-  return (
-    <Show
-      when={isActive()}
-      fallback={
-        <ChevronUpIcon size={14} class="opacity-0 group-hover:opacity-30 text-[#c1cbd5] shrink-0 transition-opacity" />
-      }
-    >
-      {props.sortDir === 'asc' ? (
-        <ChevronUpIcon size={14} class="text-[#aac0d3] shrink-0" />
-      ) : (
-        <ChevronDownIcon size={14} class="text-[#aac0d3] shrink-0" />
-      )}
-    </Show>
-  );
+function loadColumnWidths(): number[] | null {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(COLUMN_WIDTHS_KEY) ?? 'null')
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return null
+    const widths = SOUND_TABLE_COLUMNS.map(
+      (column) =>
+        (saved as Record<string, unknown>)[column.id] ??
+        (column.id === 'popularity' ? 120 : undefined)
+    )
+    if (
+      widths.every(
+        (width, index): width is number =>
+          typeof width === 'number' &&
+          Number.isFinite(width) &&
+          width >= minimumWidth(SOUND_TABLE_COLUMNS[index].id) &&
+          width <= MAX_COLUMN_WIDTH
+      )
+    )
+      return widths
+  } catch {
+    // Invalid or unavailable local storage falls back to the responsive layout.
+  }
+  return null
 }
 
 export function SoundTable(props: SoundTableProps) {
-  const grid = () => props.hideRowActions ? TABLE_GRID_WITHOUT_ACTIONS : TABLE_GRID;
+  const [columnWidths, setColumnWidths] = createSignal<number[] | null>(loadColumnWidths())
+  const [renderedWidths, setRenderedWidths] = createSignal<number[]>([])
+  const [frameWidth, setFrameWidth] = createSignal(116)
+  let headerScroll: HTMLDivElement | undefined
+  let header: HTMLDivElement | undefined
+  let body: HTMLDivElement | undefined
+  const headerCells: HTMLDivElement[] = []
+  const [scrollTop, setScrollTop] = createSignal(0)
+  const [viewportHeight, setViewportHeight] = createSignal(300)
+  const visibleRange = createMemo(() => ({
+    start: Math.max(
+      0,
+      Math.min(props.results.length, Math.floor(scrollTop() / SOUND_ROW_HEIGHT)) - 10
+    ),
+    end: Math.min(
+      props.results.length,
+      Math.ceil((scrollTop() + viewportHeight()) / SOUND_ROW_HEIGHT) + 10
+    )
+  }))
+  const visibleRows = () => props.results.slice(visibleRange().start, visibleRange().end)
+  const rowIndex = (index: number) => visibleRange().start + index
+  createEffect(() => {
+    props.results.length
+    viewportHeight()
+    const maximum = Math.max(0, body ? body.scrollHeight - body.clientHeight : 0)
+    if (scrollTop() > maximum) {
+      setScrollTop(maximum)
+      if (body) body.scrollTop = maximum
+    }
+  })
+
+  let drag:
+    | {
+        index: number
+        pointerId: number
+        startX: number
+        widths: number[]
+        previous: number[] | null
+        handle: HTMLDivElement
+        cursor: string
+        userSelect: string
+      }
+    | undefined
+
+  const grid = () =>
+    columnWidths()
+      ?.map((width) => `${width}px`)
+      .join(' ') ?? DEFAULT_GRID
+  const tableWidth = () => {
+    const widths = columnWidths()
+    return widths
+      ? `${Math.ceil(widths.reduce((sum, width) => sum + width, 0) + frameWidth())}px`
+      : '1428px'
+  }
+
+  function updateMeasurements(): void {
+    if (!header?.isConnected || !header.clientWidth) return
+    setRenderedWidths(headerCells.map((cell) => cell.getBoundingClientRect().width))
+    const style = getComputedStyle(header)
+    setFrameWidth(
+      parseFloat(style.paddingLeft) +
+        parseFloat(style.paddingRight) +
+        parseFloat(style.columnGap) * (SOUND_TABLE_COLUMNS.length - 1)
+    )
+  }
+
+  function currentWidths(): number[] {
+    return columnWidths() ?? headerCells.map((cell) => cell.getBoundingClientRect().width)
+  }
+
+  function compactHeader(index: number): boolean {
+    const column = SOUND_TABLE_COLUMNS[index]
+    const width = columnWidths()?.[index] ?? renderedWidths()[index]
+    return isNarrowNumeric(column.id) && width !== undefined && width < fullHeaderWidth(column.id)
+  }
+
+  function saveWidths(): void {
+    const widths = columnWidths()
+    if (!widths) return
+    try {
+      localStorage.setItem(
+        COLUMN_WIDTHS_KEY,
+        JSON.stringify(
+          Object.fromEntries(SOUND_TABLE_COLUMNS.map((column, index) => [column.id, widths[index]]))
+        )
+      )
+    } catch {
+      // Resizing still works when local preferences cannot be saved.
+    }
+  }
+
+  function setColumnWidth(index: number, width: number, widths = currentWidths()): void {
+    setColumnWidths(
+      widths.map((previous, position) =>
+        position === index
+          ? Math.min(
+              MAX_COLUMN_WIDTH,
+              Math.max(minimumWidth(SOUND_TABLE_COLUMNS[index].id), Math.ceil(width))
+            )
+          : previous
+      )
+    )
+  }
+
+  function startResize(index: number, event: PointerEvent): void {
+    if (event.button !== 0 || drag) return
+    event.preventDefault()
+    event.stopPropagation()
+    const handle = event.currentTarget as HTMLDivElement
+    handle.focus({ preventScroll: true })
+    handle.setPointerCapture(event.pointerId)
+    updateMeasurements()
+    drag = {
+      index,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      widths: currentWidths(),
+      previous: columnWidths(),
+      handle,
+      cursor: document.body.style.cursor,
+      userSelect: document.body.style.userSelect
+    }
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+  }
+
+  function moveResize(event: PointerEvent): void {
+    if (!drag || event.pointerId !== drag.pointerId) return
+    setColumnWidth(drag.index, drag.widths[drag.index] + event.clientX - drag.startX, drag.widths)
+  }
+
+  function finishResize(cancel = false, pointerId?: number): void {
+    if (!drag || (pointerId !== undefined && pointerId !== drag.pointerId)) return
+    const previous = drag
+    drag = undefined
+    if (cancel) setColumnWidths(previous.previous)
+    else saveWidths()
+    document.body.style.cursor = previous.cursor
+    document.body.style.userSelect = previous.userSelect
+    if (previous.handle.hasPointerCapture(previous.pointerId))
+      previous.handle.releasePointerCapture(previous.pointerId)
+  }
+
+  function fitColumn(index: number): void {
+    const button = headerCells[index]?.querySelector('button')
+    if (!button || !body) return
+    updateMeasurements()
+    const widths = currentWidths()
+    const measurement = document.createElement('div')
+    measurement.style.cssText =
+      'position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;width:max-content;contain:layout style'
+    const clone = button.cloneNode(true) as HTMLElement
+    const headerStyle = getComputedStyle(button)
+    clone.style.font = headerStyle.font
+    clone.style.letterSpacing = headerStyle.letterSpacing
+    clone.style.width = 'max-content'
+    clone.style.overflow = 'visible'
+    const text = clone.querySelector<HTMLElement>('.truncate')
+    if (text) {
+      text.textContent = SOUND_TABLE_COLUMNS[index].label
+      text.style.overflow = 'visible'
+      text.style.width = 'max-content'
+    }
+    clone.style.paddingRight = '8px'
+    measurement.append(clone)
+    document.body.append(measurement)
+    try {
+      let width = Math.max(
+        fullHeaderWidth(SOUND_TABLE_COLUMNS[index].id),
+        clone.getBoundingClientRect().width + (compactHeader(index) ? 20 : 0)
+      )
+      const context = document.createElement('canvas').getContext('2d')
+      if (context) {
+        const bodyStyle = getComputedStyle(body)
+        context.font = `500 ${bodyStyle.fontSize} ${bodyStyle.fontFamily}`
+        const column = SOUND_TABLE_COLUMNS[index].id
+        for (const row of props.results) {
+          const value =
+            column === 'channels'
+              ? String(row.channels || '-')
+              : column === 'description'
+                ? row.metadata?.bwf?.description || '-'
+                : column === 'category'
+                  ? row.category && row.category !== 'Uncategorized'
+                    ? row.category + (row.subcategory ? ' / ' + row.subcategory : '')
+                    : '-'
+                  : column === 'library'
+                    ? row.metadata?.library || '-'
+                    : column === 'duration'
+                      ? props.formatDuration(row.duration)
+                      : column === 'popularity'
+                        ? String(row.popularity ?? 0)
+                        : column === 'source'
+                          ? row.metadata?.source || '-'
+                          : row.filename + (row.missing ? ' Missing' : '')
+          const measured = ['channels', 'duration', 'popularity'].includes(column)
+            ? value.replace(/\d/g, '0')
+            : value
+          width = Math.max(
+            width,
+            context.measureText(measured).width +
+              (column === 'filename' ? (row.missing ? 26 : 22) : 0)
+          )
+        }
+      }
+      setColumnWidth(index, width + 2, widths)
+      saveWidths()
+    } finally {
+      measurement.remove()
+    }
+  }
+
+  function resizeKey(index: number, event: KeyboardEvent): void {
+    if (event.key === 'Escape' && drag) {
+      event.preventDefault()
+      event.stopPropagation()
+      finishResize(true)
+      return
+    }
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'Enter'].includes(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === 'Enter') fitColumn(index)
+    else {
+      const step = event.shiftKey ? 32 : 8
+      const width = currentWidths()[index] + (event.key === 'ArrowLeft' ? -step : step)
+      setColumnWidth(
+        index,
+        event.key === 'Home' ? minimumWidth(SOUND_TABLE_COLUMNS[index].id) : width
+      )
+      saveWidths()
+    }
+  }
+
+  onMount(() => {
+    updateMeasurements()
+    const measure = () => {
+      updateMeasurements()
+      if (body) setViewportHeight(body.clientHeight)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    if (header) observer.observe(header)
+    if (body) observer.observe(body)
+    const blur = () => finishResize()
+    window.addEventListener('blur', blur)
+    onCleanup(() => {
+      finishResize()
+      observer.disconnect()
+      window.removeEventListener('blur', blur)
+    })
+  })
+
   return (
-    <div id="sound-table-container" class="flex-1 flex flex-col min-w-0 bg-[#414a55] overflow-hidden relative">
+    <div
+      id="sound-table-container"
+      class="flex-1 flex flex-col min-w-0 bg-[var(--bg-main)] overflow-hidden relative"
+      style={{ '--sound-table-columns': grid() }}
+    >
       {/* Multi-Select Floating Notification */}
       <Show when={props.multiSelected.size > 0}>
-        <div id="sound-table-multiselect-bar" class="flex items-center justify-between px-3 py-1.5 bg-[#475d71] text-white text-md font-medium border-b border-[#475d71] shadow-xs select-none shrink-0">
+        <div
+          id="sound-table-multiselect-bar"
+          class="flex items-center justify-between px-3 py-1.5 bg-[var(--bg-surface-active)] text-white text-md font-medium border-b border-[var(--bg-surface-active)] shadow-xs select-none shrink-0"
+        >
           <div class="flex items-center gap-2">
-            <GripVerticalIcon size={14} />
             <span>
-              {props.multiSelected.size} sounds selected ({props.formatSize(props.multiSelectTotalSize)}) — Drag out to copy into DAW or folder
+              {props.multiSelected.size} sounds selected (
+              {props.formatSize(props.multiSelectTotalSize)})
             </span>
           </div>
           <div class="flex items-center gap-2">
-            <Button
-              id="multiselect-btn-export"
-              variant="default"
-              size="xs"
-              icon={<DownloadIcon size={12} />}
-              title="Export Selected…"
-              onClick={props.onExportSelected}
-            >
-              Export
-            </Button>
-            <Button
-              id="multiselect-btn-categorize"
-              variant="default"
-              size="xs"
-              icon={<TagPlusIcon size={12} />}
-              title="Set Category…"
-              onClick={props.onCategorizeSelected}
-            >
-              Categorize
-            </Button>
-            <Button
-              id="multiselect-btn-clear-cat"
-              variant="default"
-              size="xs"
-              icon={<TagXIcon size={12} />}
-              title="Clear Category"
-              onClick={props.onClearCategorySelected}
-            >
-              Clear Cat
-            </Button>
             <IconButton
               id="multiselect-btn-close"
               size="xs"
@@ -135,268 +361,283 @@ export function SoundTable(props: SoundTableProps) {
         </div>
       </Show>
 
-      {/* Sound Results Table Header */}
       <div
-        id="sound-table-header"
-        class={`grid ${grid()} gap-3 px-4 h-10 min-h-[40px] items-center bg-[#39434e] border-b border-[#535f6c] text-md font-semibold tracking-wider text-[#c1cbd5] select-none shrink-0 overflow-y-scroll dcc-scroll [&::-webkit-scrollbar-thumb]:bg-transparent`}
+        id="sound-table-header-scroll"
+        ref={headerScroll}
+        class="shrink-0 overflow-x-hidden overflow-y-scroll bg-[var(--bg-panel-header)]"
+        onScroll={(event) => {
+          if (body && body.scrollLeft !== event.currentTarget.scrollLeft)
+            body.scrollLeft = event.currentTarget.scrollLeft
+        }}
       >
+        {/* Sound Results Table Header */}
         <div
-          id="th-favorite"
-          class="flex items-center justify-center cursor-pointer h-full transition-colors group select-none py-1"
-          classList={{
-            'text-[#aac0d3]': props.sortBy === 'favorite',
-            'hover:text-[#eff4f8]': props.sortBy !== 'favorite',
-          }}
-          onClick={() => props.onToggleSort('favorite')}
-          title="Sort by favorite"
+          id="sound-table-header"
+          ref={header}
+          class="grid grid-cols-[var(--sound-table-columns)] gap-3 px-4 h-8 min-h-[32px] items-center bg-[var(--bg-panel-header)] border-b border-[var(--border-color)] text-md font-semibold tracking-wider text-[var(--text-muted)] select-none w-full"
+          style={{ 'min-width': tableWidth() }}
         >
-          <div class="flex items-center gap-0.5">
-            <StarIcon size={14} filled={props.sortBy === 'favorite'} />
-            <SortIcon column="favorite" sortBy={props.sortBy} sortDir={props.sortDir} />
-          </div>
+          <For each={SOUND_TABLE_COLUMNS}>
+            {(column, index) => (
+              <div
+                class="relative min-w-0 h-full"
+                ref={(element) => {
+                  headerCells[index()] = element
+                }}
+              >
+                <button
+                  id={`th-${column.id}`}
+                  type="button"
+                  class="relative flex items-center cursor-pointer w-full h-full transition-colors group select-none text-left"
+                  aria-label={column.label}
+                  aria-pressed={props.sortBy === column.id}
+                  aria-description={
+                    props.sortBy === column.id
+                      ? `Sorted ${props.sortDir === 'asc' ? 'ascending' : 'descending'}`
+                      : undefined
+                  }
+                  style={{
+                    'padding-right':
+                      props.sortBy === column.id ? '9px' : compactHeader(index()) ? '0' : '8px',
+                    'text-overflow': isNarrowNumeric(column.id) ? 'clip' : undefined
+                  }}
+                  classList={{
+                    'text-[var(--accent-color)] font-semibold': props.sortBy === column.id,
+                    'hover:text-[var(--text-main)]': props.sortBy !== column.id,
+                    'justify-center': column.id === 'channels' || compactHeader(index()),
+                    'justify-end':
+                      column.id === 'duration' ||
+                      (column.id === 'popularity' && !compactHeader(index()))
+                  }}
+                  onClick={() => props.onToggleSort(column.id)}
+                  title={`Sort by ${column.label}`}
+                >
+                  <span
+                    class="min-w-0 truncate"
+                    style={{ 'text-overflow': isNarrowNumeric(column.id) ? 'clip' : undefined }}
+                  >
+                    {compactHeader(index()) ? (column.id === 'channels' ? 'C' : 'P') : column.label}
+                  </span>
+                  <Show when={props.sortBy === column.id}>
+                    <svg
+                      data-sort-direction={props.sortDir}
+                      aria-hidden="true"
+                      width="7"
+                      height="5"
+                      viewBox="0 0 8 5"
+                      class="absolute right-0 top-1/2 -translate-y-1/2 text-[var(--text-main)] pointer-events-none"
+                    >
+                      <path
+                        d={props.sortDir === 'asc' ? 'M0 5L4 0L8 5Z' : 'M0 0L4 5L8 0Z'}
+                        fill="currentColor"
+                      />
+                    </svg>
+                  </Show>
+                </button>
+                <div
+                  id={`resize-${column.id}`}
+                  role="separator"
+                  tabIndex={0}
+                  aria-orientation="vertical"
+                  aria-label={`Resize ${column.label} column`}
+                  aria-controls="sound-table-body"
+                  aria-valuemin={minimumWidth(column.id)}
+                  aria-valuemax={MAX_COLUMN_WIDTH}
+                  aria-valuenow={Math.round(
+                    columnWidths()?.[index()] ??
+                      renderedWidths()[index()] ??
+                      minimumWidth(column.id)
+                  )}
+                  class="absolute top-0 -right-2.5 w-2 h-full cursor-col-resize touch-none flex items-center justify-center hover:bg-[var(--accent-subtle)] focus-visible:outline focus-visible:outline-[var(--accent-color)]"
+                  title="Drag to resize. Double-click to fit displayed results. Arrow keys resize; Enter fits."
+                  onPointerDown={(event) => startResize(index(), event)}
+                  onPointerMove={moveResize}
+                  onPointerUp={(event) => finishResize(false, event.pointerId)}
+                  onPointerCancel={(event) => finishResize(true, event.pointerId)}
+                  onLostPointerCapture={(event) => finishResize(false, event.pointerId)}
+                  onKeyDown={(event) => resizeKey(index(), event)}
+                  onClick={(event) => event.stopPropagation()}
+                  onDblClick={(event) => {
+                    event.stopPropagation()
+                    fitColumn(index())
+                  }}
+                >
+                  <span class="w-px h-5 bg-[var(--border-color)] pointer-events-none" />
+                </div>
+              </div>
+            )}
+          </For>
         </div>
-
-        <div
-          id="th-sound-name"
-          class="flex items-center gap-1.5 cursor-pointer h-full transition-colors group select-none truncate"
-          classList={{
-            'text-[#aac0d3] font-semibold': props.sortBy === 'filename',
-            'hover:text-[#eff4f8]': props.sortBy !== 'filename',
-          }}
-          onClick={() => props.onToggleSort('filename')}
-          title="Sort by Sound Name"
-        >
-          <FileAudioIcon size={14} class="shrink-0" />
-          <span class="truncate">Sound Name</span>
-          <SortIcon column="filename" sortBy={props.sortBy} sortDir={props.sortDir} />
-        </div>
-
-        <div
-          id="th-category"
-          class="flex items-center gap-1.5 cursor-pointer h-full transition-colors group select-none truncate"
-          classList={{
-            'text-[#aac0d3] font-semibold': props.sortBy === 'category',
-            'hover:text-[#eff4f8]': props.sortBy !== 'category',
-          }}
-          onClick={() => props.onToggleSort('category')}
-          title="Sort by Category"
-        >
-          <TagIcon size={14} class="shrink-0" />
-          <span class="truncate">Category</span>
-          <SortIcon column="category" sortBy={props.sortBy} sortDir={props.sortDir} />
-        </div>
-
-        <div
-          id="th-duration"
-          class="flex items-center justify-end gap-1.5 cursor-pointer h-full transition-colors group select-none text-right"
-          classList={{
-            'text-[#aac0d3] font-semibold': props.sortBy === 'duration',
-            'hover:text-[#eff4f8]': props.sortBy !== 'duration',
-          }}
-          onClick={() => props.onToggleSort('duration')}
-          title="Sort by Duration"
-        >
-          <ClockIcon size={14} class="shrink-0" />
-          <span>Duration</span>
-          <SortIcon column="duration" sortBy={props.sortBy} sortDir={props.sortDir} />
-        </div>
-
-        <div
-          id="th-channels"
-          class="flex items-center gap-1.5 cursor-pointer h-full transition-colors group select-none"
-          classList={{
-            'text-[#aac0d3] font-semibold': props.sortBy === 'channels',
-            'hover:text-[#eff4f8]': props.sortBy !== 'channels',
-          }}
-          onClick={() => props.onToggleSort('channels')}
-          title="Sort by Channels"
-        >
-          <SlidersIcon size={14} class="shrink-0" />
-          <span>Channels</span>
-          <SortIcon column="channels" sortBy={props.sortBy} sortDir={props.sortDir} />
-        </div>
-
-        <div
-          id="th-sample-rate"
-          class="flex items-center justify-end gap-1.5 cursor-pointer h-full transition-colors group select-none text-right"
-          classList={{
-            'text-[#aac0d3] font-semibold': props.sortBy === 'sample_rate',
-            'hover:text-[#eff4f8]': props.sortBy !== 'sample_rate',
-          }}
-          onClick={() => props.onToggleSort('sample_rate')}
-          title="Sort by Sample Rate"
-        >
-          <ActivityIcon size={14} class="shrink-0" />
-          <span>Rate</span>
-          <SortIcon column="sample_rate" sortBy={props.sortBy} sortDir={props.sortDir} />
-        </div>
-
-        <div
-          id="th-filesize"
-          class="flex items-center justify-end gap-1.5 cursor-pointer h-full transition-colors group select-none text-right"
-          classList={{
-            'text-[#aac0d3] font-semibold': props.sortBy === 'filesize',
-            'hover:text-[#eff4f8]': props.sortBy !== 'filesize',
-          }}
-          onClick={() => props.onToggleSort('filesize')}
-          title="Sort by File Size"
-        >
-          <HardDriveIcon size={14} class="shrink-0" />
-          <span>Size</span>
-          <SortIcon column="filesize" sortBy={props.sortBy} sortDir={props.sortDir} />
-        </div>
-
-        <Show when={!props.hideRowActions}>
-          <div id="th-actions" class="flex items-center justify-center text-[#c1cbd5] font-medium" title="Actions">
-            <span>Actions</span>
-          </div>
-        </Show>
       </div>
 
       {/* Sound Results Rows with Infinite Scroll */}
       <div
         id="sound-table-body"
-        class="flex-1 overflow-y-scroll min-h-0 dcc-scroll select-none bg-[#414a55]"
-        ref={props.listContainerRef}
-        onScroll={props.onListScroll}
+        ref={(element) => {
+          body = element
+          props.listContainerRef?.(element)
+        }}
+        class="flex-1 overflow-x-auto overflow-y-scroll min-h-0 dcc-scroll select-none font-sans text-[15px] leading-[18px] bg-[var(--bg-main)]"
+        onScroll={(event) => {
+          if (headerScroll && headerScroll.scrollLeft !== event.currentTarget.scrollLeft)
+            headerScroll.scrollLeft = event.currentTarget.scrollLeft
+          setScrollTop(event.currentTarget.scrollTop)
+          props.onListScroll?.(event)
+        }}
       >
-        <For
-          each={props.results}
-          fallback={
-            <div id="sound-table-empty-state" class="flex flex-col items-center justify-center p-12 text-[#c1cbd5] gap-2">
-              <SearchIcon size={24} class="opacity-30" />
-              <span class="text-md">No sounds match the current filter</span>
-            </div>
-          }
-        >
-          {(row, i) => (
-            <div
-              id={`sound-row-${i()}`}
-              class={`grid ${grid()} gap-3 px-4 h-10 min-h-[40px] items-center border-b border-transparent cursor-pointer text-md transition-colors group even:bg-[#46505b] odd:bg-[#414a55] hover:bg-[#505d6b]`}
-              classList={{
-                'bg-[#aac0d3]/25! hover:bg-[#aac0d3]/30! text-[#eff4f8] shadow-[inset_3px_0_#aac0d3] font-medium': i() === props.selected,
-                'bg-[#aac0d3]/15! shadow-[inset_2px_0_#aac0d3]': props.multiSelected.has(row.path) && i() !== props.selected,
-                'text-[#c1cbd5]': i() !== props.selected,
-              }}
-              data-idx={i()}
-              draggable={props.sourceOnline && !row.missing}
-              onClick={(e) => props.onRowClick(i(), e)}
-              onDblClick={(e) => props.onRowDblClick(i(), e)}
-              onDragStart={(e) => props.onRowDragStart(i(), e)}
-              onContextMenu={(e) => props.onRowContextMenu(i(), e)}
-              title={row.path}
-            >
-              <div class="flex items-center justify-center">
-                <button
-                  type="button"
-                  class="w-7 h-7 min-w-[28px] min-h-[28px] flex items-center justify-center rounded-[3px] text-[#c1cbd5] hover:text-amber-400 hover:bg-white/10 transition-colors cursor-pointer"
-                  classList={{ 'text-amber-400!': row.favorite }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onToggleFavorite(row, e);
-                  }}
-                  title={row.favorite ? 'Remove from favorites' : 'Add to favorites'}
-                >
-                  <StarIcon size={14} filled={row.favorite} />
-                </button>
-              </div>
-
-              <div class="flex items-center gap-2 truncate">
-                <FileAudioIcon size={14} class="shrink-0 text-[#aac0d3]" />
-                <span class="truncate font-medium text-[#eff4f8]">{row.filename}</span>
-                <Show when={row.missing}><span title="File not seen in the last complete scan">Missing</span></Show>
-              </div>
-
+        <div class="relative min-h-full w-full" style={{ 'min-width': tableWidth() }}>
+          <div
+            aria-hidden="true"
+            style={{ height: `${visibleRange().start * SOUND_ROW_HEIGHT}px` }}
+          />
+          <For
+            each={visibleRows()}
+            fallback={
               <div
-                class="flex items-center truncate cursor-pointer hover:opacity-80 transition-opacity"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onOpenCategoryModal(row);
-                }}
-                title="Click to set category"
+                id="sound-table-empty-state"
+                class="flex flex-col items-center justify-center p-12 text-[var(--text-muted)] gap-2"
               >
-                <Show
-                  when={row.category && row.category !== 'Uncategorized'}
-                  fallback={
-                    <span class="text-[#c1cbd5]/40 hover:text-[#c1cbd5] transition-colors p-1">
-                      <TagPlusIcon size={14} />
-                    </span>
-                  }
-                >
-                  <Badge
-                    variant={row.category_manual ? 'accent' : 'default'}
-                    class="max-w-full truncate"
-                    title={`${row.category}${row.subcategory ? ' > ' + row.subcategory : ''}${row.category_manual ? ' (manually set)' : ` (confidence ${(row.confidence * 100).toFixed(0)}%)`}`}
-                  >
-                    {row.subcategory ? `${row.category} / ${row.subcategory}` : row.category}
-                  </Badge>
-                </Show>
-              </div>
-
-              <div class="text-right font-mono text-md text-[#c1cbd5] tabular-nums truncate group-hover:text-[#c9d1d9]">
-                {props.formatDuration(row.duration)}
-              </div>
-
-              <div class="flex items-center justify-start truncate">
-                <span class="px-1.5 py-0.5 rounded-[3px] bg-[#333d48] text-[#c1cbd5] border border-[#535f6c] font-mono text-md group-hover:text-[#c9d1d9]">
-                  {row.channels === 1 ? 'Mono' : row.channels === 2 ? 'Stereo' : row.channels ? `${row.channels}ch` : '-'}
+                <SearchIcon size={24} class="opacity-30" />
+                <span class="text-md">
+                  {props.emptyMessage ?? 'No sounds match the current filter'}
                 </span>
               </div>
+            }
+          >
+            {(row, i) => (
+              <div
+                id={`sound-row-${rowIndex(i())}`}
+                class="grid grid-cols-[var(--sound-table-columns)] gap-3 px-4 items-center border-b border-transparent cursor-pointer text-[var(--text-main)] transition-colors group hover:bg-[var(--bg-surface-hover)]"
+                style={{ height: `${SOUND_ROW_HEIGHT}px`, 'min-height': `${SOUND_ROW_HEIGHT}px` }}
+                classList={{
+                  'bg-[var(--bg-panel)]': rowIndex(i()) % 2 === 1,
+                  'bg-[var(--bg-main)]': rowIndex(i()) % 2 === 0,
+                  'bg-[var(--accent-color)]/25! hover:bg-[var(--accent-color)]/30! text-[var(--text-main)] shadow-[inset_3px_0_var(--accent-color)] font-medium':
+                    rowIndex(i()) === props.selected,
+                  'bg-[var(--accent-color)]/15! shadow-[inset_2px_0_var(--accent-color)]':
+                    props.multiSelected.has(row.path) && rowIndex(i()) !== props.selected
+                }}
+                data-idx={rowIndex(i())}
+                data-spotted={props.spottedPaths.has(row.path) ? 'true' : undefined}
+                draggable={false}
+                onClick={(e) => props.onRowClick(rowIndex(i()), e)}
+                onDblClick={(e) => props.onRowDblClick(rowIndex(i()), e)}
+                onDragStart={(e) => e.preventDefault()}
+                onContextMenu={(e) => props.onRowContextMenu(rowIndex(i()), e)}
+                title={row.path + (props.spottedPaths.has(row.path) ? '\nSpotted in Pro Tools during this app session' : '')}
+              >
+                <div
+                  class="text-center text-[var(--text-main)] tabular-nums truncate group-hover:text-[var(--text-main)]"
+                  style={{ 'text-overflow': 'clip' }}
+                  title={String(row.channels || '-')}
+                >
+                  {row.channels || '-'}
+                </div>
 
-              <div class="text-right font-mono text-md text-[#c1cbd5] tabular-nums truncate group-hover:text-[#c9d1d9]">
-                {row.sample_rate ? `${row.sample_rate} Hz` : '-'}
-              </div>
+                <div
+                  class="truncate text-[var(--text-main)] group-hover:text-[var(--text-main)]"
+                  title={row.metadata?.bwf?.description || undefined}
+                >
+                  {row.metadata?.bwf?.description || '-'}
+                </div>
 
-              <div class="text-right font-mono text-md text-[#c1cbd5] tabular-nums truncate group-hover:text-[#c9d1d9]">
-                {props.formatSize(row.filesize)}
-              </div>
-
-              <Show when={!props.hideRowActions}>
-                <div class="flex items-center justify-center gap-1.5">
-                  <IconButton
-                    size="xs"
-                    onClick={(e) => props.onRevealRow(row, e)}
-                    tooltip="Reveal in file manager"
+                <div class="truncate text-[var(--text-main)]">
+                  <Show
+                    when={row.category && row.category !== 'Uncategorized'}
+                    fallback={<span class="text-[var(--text-main)]">-</span>}
                   >
-                    <FolderIcon size={14} />
-                  </IconButton>
-                  <IconButton
-                    size="xs"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onExportRow(row, e);
-                    }}
-                    tooltip="Export this sound"
-                  >
-                    <DownloadIcon size={14} />
-                  </IconButton>
+                    <span
+                      class="truncate"
+                      title={`${row.category}${row.subcategory ? ' > ' + row.subcategory : ''}${row.category_manual ? ' (manually set)' : ' (file metadata)'}`}
+                    >
+                      {row.subcategory ? `${row.category} / ${row.subcategory}` : row.category}
+                    </span>
+                  </Show>
+                </div>
+
+                <div
+                  class="truncate text-[var(--text-main)] group-hover:text-[var(--text-main)]"
+                  title={row.metadata?.library || undefined}
+                >
+                  {row.metadata?.library || '-'}
+                </div>
+
+                <div class="text-right text-[var(--text-main)] tabular-nums truncate group-hover:text-[var(--text-main)]">
+                  {props.formatDuration(row.duration)}
+                </div>
+
+                <div
+                  class="text-right text-[var(--text-main)] tabular-nums truncate"
+                  style={{ 'text-overflow': 'clip' }}
+                  title={`${row.popularity ?? 0} confirmed Pro Tools Spot transfers`}
+                >
+                  {row.popularity ?? 0}
+                </div>
+
+                <div
+                  class="truncate text-[var(--text-main)] group-hover:text-[var(--text-main)]"
+                  title={row.metadata?.source || undefined}
+                >
+                  {row.metadata?.source || '-'}
+                </div>
+
+                <div class="flex items-center gap-2 truncate">
+                  <FileAudioIcon size={14} class="shrink-0 text-[var(--accent-color)]" />
+                  <span class="truncate font-medium text-[var(--text-main)]">{row.filename}</span>
+                  <Show when={row.missing}>
+                    <span title="File not seen in the last complete scan">Missing</span>
+                  </Show>
+                </div>
+              </div>
+            )}
+          </For>
+
+          <div
+            aria-hidden="true"
+            style={{
+              height: `${Math.max(0, props.results.length - visibleRange().end) * SOUND_ROW_HEIGHT}px`
+            }}
+          />
+
+          {/* Infinite Scroll Footer */}
+          <Show when={props.results.length > 0}>
+            <div
+              id="sound-table-footer"
+              class="py-3 px-4 flex items-center justify-center text-md text-[var(--text-muted)] border-t border-[var(--border-color)]"
+            >
+              <Show when={props.loadingMore}>
+                <div id="sound-table-loading-more" class="flex items-center gap-2">
+                  <RefreshCwIcon size={14} class="animate-spin text-[var(--accent-color)]" />
+                  <span>Loading more sounds…</span>
                 </div>
               </Show>
+              <Show when={!props.loadingMore && !props.hasMore && props.results.length > 50}>
+                <span
+                  id="sound-table-all-loaded"
+                  class="font-mono text-md text-[var(--text-muted)]"
+                >
+                  {props.resultOffset > 0
+                    ? `Results ${props.resultOffset + 1}–${props.resultOffset + props.results.length} of ${props.matchingCount}`
+                    : `All ${props.results.length} sounds loaded`}
+                </span>
+              </Show>
             </div>
-          )}
-        </For>
+          </Show>
 
-        {/* Infinite Scroll Footer */}
-        <Show when={props.results.length > 0}>
-          <div id="sound-table-footer" class="py-3 px-4 flex items-center justify-center text-md text-[#c1cbd5] border-t border-[#535f6c]">
-            <Show when={props.loadingMore}>
-              <div id="sound-table-loading-more" class="flex items-center gap-2">
-                <RefreshCwIcon size={14} class="animate-spin text-[#aac0d3]" />
-                <span>Loading more sounds…</span>
+          <Show when={props.results.length > 0}>
+            <div
+              id="sound-table-column-grid"
+              aria-hidden="true"
+              tabIndex={-1}
+              class="pointer-events-none absolute inset-0"
+            >
+              <div class="grid grid-cols-[var(--sound-table-columns)] gap-3 px-4 h-full">
+                <For each={SOUND_TABLE_COLUMNS}>{() => <span />}</For>
               </div>
-            </Show>
-            <Show when={!props.loadingMore && props.hasMore && !props.infiniteScroll}>
-              <Button id="sound-table-btn-load-more" variant="default" size="sm" onClick={props.onLoadMore}>
-                <span>Load Next 100 Sounds ({props.results.length} of {props.countPending ? '…' : props.matchingCount} loaded)</span>
-              </Button>
-            </Show>
-            <Show when={!props.loadingMore && !props.hasMore && props.results.length > 50}>
-              <span id="sound-table-all-loaded" class="font-mono text-md text-[#c1cbd5]">All {props.results.length} sounds loaded</span>
-            </Show>
-          </div>
-        </Show>
+            </div>
+          </Show>
+        </div>
       </div>
     </div>
-  );
+  )
 }
-

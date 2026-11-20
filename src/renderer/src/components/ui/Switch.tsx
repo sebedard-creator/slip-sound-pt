@@ -29,10 +29,10 @@ export function Switch(rawProps: SwitchProps): JSX.Element {
         class={`inline-flex h-4 w-7 shrink-0 items-center p-[2px] rounded-full border transition-colors focus:outline-none ${
           props.checked
             ? 'justify-end bg-[var(--accent-color)] border-[var(--accent-color)]'
-            : 'justify-start bg-[var(--bg-input)] border-[#4a4e55] hover:border-[#c1cbd5]'
+            : 'justify-start bg-[var(--bg-input)] border-[var(--bg-surface-active)] hover:border-[var(--text-muted)]'
         }`}
       >
-        <span class={`block h-2.5 w-2.5 rounded-full ${props.checked ? 'bg-white' : 'bg-[#c1cbd5]'}`} />
+        <span class={`block h-2.5 w-2.5 rounded-full ${props.checked ? 'bg-white' : 'bg-[var(--text-muted)]'}`} />
       </button>
     </label>
   );

@@ -1,54 +1,194 @@
-import { createEffect, createSignal, onCleanup, onMount, Show, untrack } from 'solid-js'
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, untrack } from 'solid-js'
 import type { SoundRow } from '../../../preload/index'
 import { Button } from './ui/Button'
 import { IconButton } from './ui/IconButton'
 import { showToast } from './ui/Toast'
-import { formatTime } from '../waveformDraw'
-import { startRenderedDrag } from '../dragExports'
-import {
-  PlayIcon,
-  PauseIcon,
-  DownloadIcon,
-  Volume2Icon,
-  VolumeXIcon,
-  XIcon,
-  FileAudioIcon,
-  RefreshCwIcon,
-  GripVerticalIcon,
-  ScissorsIcon,
-  RepeatIcon,
-  SlidersIcon
-} from './icons'
+import { formatTime, readCanvasTheme, waveformDisplayScale } from '../waveformDraw'
+import { MAX_WAVEFORM_CHANNELS, type WaveformPeaks } from '../../../shared/waveform'
+import { PreviewPlayer } from '../previewPlayer'
+import { validateVarispeed, varispeedLabel } from '../../../shared/varispeed'
+import { PlayIcon, PauseIcon, Volume2Icon, VolumeXIcon, XIcon, RefreshCwIcon } from './icons'
 
 export interface WaveformApi {
   togglePlay: () => void
   play: () => void
   pause: () => void
+  hasRegion?: () => boolean
 }
 
 const DRAG_THRESHOLD_PX = 4
 // Shortest selection treated as a playable/loopable region, in seconds.
 const MIN_REGION_SEC = 0.03
+const WAVEFORM_HEIGHT_KEY = 'slipsound:waveform-height'
+const MIN_WAVEFORM_HEIGHT = 80
+const MIN_LIBRARY_HEIGHT = 160
+const MAX_PREVIEW_VOLUME = 2
+
+function savedWaveformHeight(): number | null {
+  try {
+    const value = Number(localStorage.getItem(WAVEFORM_HEIGHT_KEY))
+    if (Number.isFinite(value) && value >= MIN_WAVEFORM_HEIGHT && value <= 10000) return value
+  } catch {
+    // The preview remains resizable when local preferences are unavailable.
+  }
+  return null
+}
 
 export default function WaveformPreview(props: {
   row: SoundRow | null
+  varispeed: number
+  sumToMono: boolean
+  onSumToMonoChange: (enabled: boolean) => void
+  onVarispeedChange: (rate: number) => void
+  resizeSpace: HTMLElement | undefined
   selectedCount?: number
   onApi?: (api: WaveformApi) => void
   onDirectSpot?: (region: { start: number; end: number } | null) => void
   directSpotBusy?: boolean
-  onProToolsRequest?: (region: { start: number; end: number } | null) => void
-  onExportRequest?: (region: { start: number; end: number } | null) => void
-  onSliceRequest?: (region: { start: number; end: number } | null) => void
-  onLoopRequest?: (region: { start: number; end: number } | null) => void
-  onEffectsRequest?: (region: { start: number; end: number } | null) => void
 }) {
   let canvas: HTMLCanvasElement | undefined
   let canvasWrap: HTMLDivElement | undefined
-  let audioEl: HTMLAudioElement | undefined
+  const player = new PreviewPlayer({
+    loaded: onAudioLoaded,
+    play: onAudioPlay,
+    pause: onAudioPause,
+    ended: onAudioEnded,
+    error: reportPlaybackError,
+    buffering: (loading) => setAudioLoading(loading)
+  })
+  let dock: HTMLDivElement | undefined
 
-  const [peaks, setPeaks] = createSignal<Float32Array | null>(null)
+  const [waveform, setWaveform] = createSignal<WaveformPeaks | null>(null)
+  const [waveformDetail, setWaveformDetail] = createSignal<WaveformPeaks | null>(null)
+  const displayScale = createMemo(() => waveformDisplayScale(waveform()?.channels ?? []))
+  const channelCount = (): number =>
+    waveform()?.channels.length ??
+    Math.max(1, Math.min(MAX_WAVEFORM_CHANNELS, props.row?.channels ?? 1))
+  const [preferredHeight, setPreferredHeight] = createSignal<number | null>(savedWaveformHeight())
+  const [maximumHeight, setMaximumHeight] = createSignal(
+    Math.max(MIN_WAVEFORM_HEIGHT, window.innerHeight)
+  )
+  const previewHeight = (): number =>
+    Math.min(
+      maximumHeight(),
+      preferredHeight() ?? Math.max(180, Math.min(channelCount() * 44, window.innerHeight * 0.45))
+    )
+  let heightDrag:
+    | {
+        pointerId: number
+        startY: number
+        height: number
+        previous: number | null
+        handle: HTMLDivElement
+        cursor: string
+        userSelect: string
+      }
+    | undefined
+
+  function updateHeightLimit(): void {
+    const parent = dock?.parentElement
+    if (!parent?.clientHeight || !dock || !canvasWrap) return
+    let occupied = 0
+    for (const sibling of Array.from(parent.children)) {
+      if (sibling === dock || sibling === props.resizeSpace) continue
+      const style = getComputedStyle(sibling)
+      occupied +=
+        sibling.getBoundingClientRect().height +
+        (parseFloat(style.marginTop) || 0) +
+        (parseFloat(style.marginBottom) || 0)
+    }
+    const controls = dock.getBoundingClientRect().height - canvasWrap.getBoundingClientRect().height
+    setMaximumHeight(
+      Math.max(
+        MIN_WAVEFORM_HEIGHT,
+        Math.floor(parent.clientHeight - occupied - controls - MIN_LIBRARY_HEIGHT)
+      )
+    )
+  }
+
+  function setPreviewHeight(height: number): void {
+    setPreferredHeight(Math.max(MIN_WAVEFORM_HEIGHT, Math.min(maximumHeight(), Math.round(height))))
+  }
+
+  function saveHeight(): void {
+    try {
+      localStorage.setItem(WAVEFORM_HEIGHT_KEY, String(previewHeight()))
+    } catch {
+      // Keep the current height even if it cannot be saved.
+    }
+  }
+
+  function startHeightResize(event: PointerEvent): void {
+    if (event.button !== 0 || heightDrag || !canvasWrap) return
+    event.preventDefault()
+    event.stopPropagation()
+    const handle = event.currentTarget as HTMLDivElement
+    handle.focus({ preventScroll: true })
+    handle.setPointerCapture(event.pointerId)
+    updateHeightLimit()
+    heightDrag = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      height: canvasWrap.getBoundingClientRect().height,
+      previous: preferredHeight(),
+      handle,
+      cursor: document.body.style.cursor,
+      userSelect: document.body.style.userSelect
+    }
+    document.body.style.cursor = 'row-resize'
+    document.body.style.userSelect = 'none'
+  }
+
+  function moveHeightResize(event: PointerEvent): void {
+    if (heightDrag?.pointerId !== event.pointerId) return
+    setPreviewHeight(heightDrag.height + heightDrag.startY - event.clientY)
+  }
+
+  function finishHeightResize(cancel = false, pointerId?: number): void {
+    if (!heightDrag || (pointerId !== undefined && heightDrag.pointerId !== pointerId)) return
+    const previous = heightDrag
+    heightDrag = undefined
+    if (cancel) setPreferredHeight(previous.previous)
+    else saveHeight()
+    document.body.style.cursor = previous.cursor
+    document.body.style.userSelect = previous.userSelect
+    if (previous.handle.hasPointerCapture(previous.pointerId))
+      previous.handle.releasePointerCapture(previous.pointerId)
+  }
+
+  function onResizeKey(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && heightDrag) {
+      event.preventDefault()
+      event.stopPropagation()
+      finishHeightResize(true)
+      return
+    }
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
+    updateHeightLimit()
+    const step = event.shiftKey ? 32 : 8
+    setPreviewHeight(
+      event.key === 'Home'
+        ? MIN_WAVEFORM_HEIGHT
+        : event.key === 'End'
+          ? maximumHeight()
+          : previewHeight() + (event.key === 'ArrowUp' ? step : -step)
+    )
+    saveHeight()
+  }
   const [loading, setLoading] = createSignal(false)
+  const [audioLoading, setAudioLoading] = createSignal(false)
   const [playing, setPlaying] = createSignal(false)
+  const playButtonIcon = createMemo(() =>
+    audioLoading() ? (
+      <RefreshCwIcon size={14} class="animate-spin" />
+    ) : playing() ? (
+      <PauseIcon size={14} />
+    ) : (
+      <PlayIcon size={14} />
+    )
+  )
   const [progress, setProgress] = createSignal(0)
   const [duration, setDuration] = createSignal(0)
   const [volume, setVolume] = createSignal(1)
@@ -83,16 +223,14 @@ export default function WaveformPreview(props: {
   const [regionVersion, setRegionVersion] = createSignal(0)
   const bumpRegion = (): number => setRegionVersion((v) => v + 1)
 
-  // The selected region rendered to a file in the drag folder, ready for drag-out.
-  const [render, setRender] = createSignal<{ path: string; name: string } | null>(null)
-  const [rendering, setRendering] = createSignal(false)
-  let renderToken = 0
-  let renderTimer: ReturnType<typeof setTimeout> | undefined
-
   let currentToken = 0
+  let detailToken = 0
+  let detailPendingPath = ''
+  let loadedWaveformPath = ''
   let rafId: number | undefined
-  let loopTimer: ReturnType<typeof setTimeout> | undefined
+  let playheadTimer: ReturnType<typeof setTimeout> | undefined
   let lastLoadedPath = ''
+  let loadedAudioPath = ''
   let loadDebounceTimer: ReturnType<typeof setTimeout> | undefined
   const [loadError, setLoadError] = createSignal<string | null>(null)
 
@@ -102,17 +240,20 @@ export default function WaveformPreview(props: {
     const token = ++currentToken
     setLoading(true)
     setLoadError(null)
-    setPeaks(null)
+    loadedWaveformPath = ''
+    setWaveform(null)
     try {
       const res = await window.api.getWaveformPeaks(row.path)
       if (token !== currentToken) return
       if (res.duration && res.duration > 0) setDuration(res.duration)
-      setPeaks(res.peaks)
+      loadedWaveformPath = row.path
+      setWaveform(res)
     } catch (err) {
       if (token !== currentToken) return
       const msg = err instanceof Error ? err.message : String(err)
       // A newer selection cancelled this one; nothing to report.
-      if (!msg.includes('cancelled')) setLoadError(msg.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+      if (!msg.includes('cancelled'))
+        setLoadError(msg.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
     } finally {
       if (token === currentToken) setLoading(false)
     }
@@ -149,19 +290,28 @@ export default function WaveformPreview(props: {
     ctx.scale(dpr, dpr)
     ctx.clearRect(0, 0, width, height)
 
-    const p = peaks()
+    const data = (zoom() > 1 && waveformDetail()) || waveform()
+    const scale = displayScale()
+    const colors = readCanvasTheme()
     const dur = totalDuration()
     const left = visibleStart()
     const length = viewLength()
-    const xAt = (time: number) => length > 0 ? ((time - left) / length) * width : 0
-    const mid = height / 2
+    const xAt = (time: number) => (length > 0 ? ((time - left) / length) * width : 0)
+    const laneHeight = height / channelCount()
 
     // Baseline axis line
-    ctx.strokeStyle = '#22222a'
+    ctx.strokeStyle = colors.border
     ctx.lineWidth = 1
     ctx.beginPath()
-    ctx.moveTo(0, mid)
-    ctx.lineTo(width, mid)
+    for (let channel = 0; channel < channelCount(); channel++) {
+      const mid = (channel + 0.5) * laneHeight
+      ctx.moveTo(0, mid)
+      ctx.lineTo(width, mid)
+      if (channel) {
+        ctx.moveTo(0, channel * laneHeight + 0.5)
+        ctx.lineTo(width, channel * laneHeight + 0.5)
+      }
+    }
     ctx.stroke()
 
     const start = selStart()
@@ -169,45 +319,58 @@ export default function WaveformPreview(props: {
     const hasSel =
       start !== null && end !== null && dur > 0 && Math.abs(end - start) >= MIN_REGION_SEC
 
-    const accentColor = '#f2bf94'
+    const accentColor = colors.accent
 
     // Draw selection background
     if (hasSel) {
       const x1 = xAt(Math.min(start!, end!))
       const x2 = xAt(Math.max(start!, end!))
-      ctx.fillStyle = 'rgba(242, 191, 148, 0.15)'
+      ctx.fillStyle = colors.selection
       ctx.fillRect(x1, 0, x2 - x1, height)
     }
 
     const playhead = progress()
 
     // Draw bars if peaks are computed
-    if (p?.length && dur > 0) {
-      const binDuration = dur / p.length
-      const barWidth = (binDuration / length) * width
-      const first = Math.floor(left / binDuration)
-      const last = Math.min(p.length, Math.ceil((left + length) / binDuration))
-      const stride = Math.max(1, Math.ceil(1 / barWidth))
-      for (let i = first; i < last; i += stride) {
-        const endBin = Math.min(last, i + stride)
-        let peak = p[i]
-        for (let bin = i + 1; bin < endBin; bin++) peak = Math.max(peak, p[bin])
-        const h = Math.max(2, peak * (height * 0.85))
-        const barTime = i * binDuration
-        const x = xAt(barTime)
-        const inSel = hasSel && barTime >= Math.min(start!, end!) && barTime <= Math.max(start!, end!)
-        const played = barTime <= playhead
+    for (let channel = 0; channel < channelCount(); channel++) {
+      const p = data?.channels[channel]
+      const mid = (channel + 0.5) * laneHeight
+      if (p?.length && dur > 0) {
+        const binDuration = dur / p.length
+        const barWidth = (binDuration / length) * width
+        const first = Math.floor(left / binDuration)
+        const last = Math.min(p.length, Math.ceil((left + length) / binDuration))
+        const stride = Math.max(1, Math.ceil(1 / barWidth))
+        for (let i = first; i < last; i += stride) {
+          const endBin = Math.min(last, i + stride)
+          let peak = p[i]
+          for (let bin = i + 1; bin < endBin; bin++) peak = Math.max(peak, p[bin])
+          const h = Math.max(1, Math.min(1, peak * scale) * (laneHeight * 0.8))
+          const barTime = i * binDuration
+          const x = xAt(barTime)
+          const inSel =
+            hasSel && barTime >= Math.min(start!, end!) && barTime <= Math.max(start!, end!)
+          const played = barTime <= playhead
 
-        if (played) {
-          ctx.fillStyle = accentColor
-        } else if (inSel) {
-          ctx.fillStyle = accentColor
-        } else {
-          ctx.fillStyle = '#c4d9eb'
+          if (played) {
+            ctx.fillStyle = accentColor
+          } else if (inSel) {
+            ctx.fillStyle = accentColor
+          } else {
+            ctx.fillStyle = colors.muted
+          }
+
+          const w = Math.max(1, (endBin - i) * barWidth - 1)
+          ctx.fillRect(x, mid - h / 2, w, h)
         }
-
-        const w = Math.max(1, (endBin - i) * barWidth - 1)
-        ctx.fillRect(x, mid - h / 2, w, h)
+      }
+      if (laneHeight >= 18) {
+        ctx.fillStyle = colors.panelHeader
+        ctx.fillRect(2, channel * laneHeight + 2, 34, 14)
+        ctx.fillStyle = colors.muted
+        ctx.font = '10px JetBrains Mono, monospace'
+        ctx.textBaseline = 'top'
+        ctx.fillText(`CH ${channel + 1}`, 5, channel * laneHeight + 4)
       }
     }
 
@@ -246,7 +409,7 @@ export default function WaveformPreview(props: {
   }
 
   createEffect(() => {
-    peaks()
+    waveform()
     progress()
     duration()
     selStart()
@@ -257,25 +420,29 @@ export default function WaveformPreview(props: {
   createEffect(() => {
     const row = props.row
     if (row?.path !== lastLoadedPath) {
+      currentToken++
+      detailToken++
+      detailPendingPath = ''
+      loadedWaveformPath = ''
+      setWaveformDetail(null)
       setZoom(1)
       setViewStart(0)
     }
     if (!row) {
       lastLoadedPath = ''
+      loadedAudioPath = ''
       clearTimeout(loadDebounceTimer)
       currentToken++
       setLoadError(null)
-      setPeaks(null)
+      setWaveform(null)
       setDuration(0)
       setSelStart(null)
       setSelEnd(null)
       bumpRegion()
       cancelAnimationFrame(rafId!)
-      if (audioEl) {
-        audioEl.pause()
-        // src = '' resolves to the page URL and triggers a failed load.
-        audioEl.removeAttribute('src')
-        audioEl.load()
+      if (player) {
+        player.pause()
+        player.load()
         setProgress(0)
         setPlaying(false)
       }
@@ -293,9 +460,8 @@ export default function WaveformPreview(props: {
     bumpRegion()
     cancelAnimationFrame(rafId!)
 
-    if (audioEl) {
-      audioEl.pause()
-      audioEl.src = window.api.audioUrl(row.path)
+    if (player) {
+      ensureAudioSource(row)
       setProgress(0)
       setPlaying(false)
     }
@@ -305,6 +471,38 @@ export default function WaveformPreview(props: {
     loadDebounceTimer = setTimeout(() => {
       loadWaveform(row)
     }, 50)
+  })
+
+  createEffect(() => {
+    const row = props.row
+    if (
+      zoom() <= 1 ||
+      !row ||
+      !waveform() ||
+      loadedWaveformPath !== row.path ||
+      waveformDetail() ||
+      detailPendingPath === row.path
+    )
+      return
+    const token = ++detailToken
+    detailPendingPath = row.path
+    // Keep the compact overview visible while only this selected sound gains zoom detail.
+    void window.api
+      .getWaveformPeaks(row.path, 'detail')
+      .then((data) => {
+        if (token === detailToken) setWaveformDetail(data)
+      })
+      .catch((error) => {
+        if (token !== detailToken || String(error).includes('cancelled')) return
+        showToast({
+          type: 'error',
+          title: 'Could not load waveform detail',
+          message: String(error)
+        })
+      })
+      .finally(() => {
+        if (token === detailToken) detailPendingPath = ''
+      })
   })
 
   function regionBounds(): { start: number; end: number } | null {
@@ -317,74 +515,45 @@ export default function WaveformPreview(props: {
     return { start, end }
   }
 
-  // Region drag-out: the region is written to the persistent drag folder at full
-  // bit depth, so it's prepared as soon as a region is committed.
-  createEffect(() => {
-    const row = props.row
-    regionVersion()
-    const region = untrack(regionBounds)
-    clearTimeout(renderTimer)
-    const token = ++renderToken
-    if (!row || !region) {
-      setRender(null)
-      setRendering(false)
-      return
-    }
-    setRendering(true)
-    renderTimer = setTimeout(async () => {
-      try {
-        const r = await window.api.renderProcessed({
-          sourcePath: row.path,
-          start: region.start,
-          end: region.end
-        })
-        if (token === renderToken) setRender({ path: r.path, name: r.name })
-      } catch (err) {
-        if (token !== renderToken) return
-        setRender(null)
-        showToast({
-          type: 'error',
-          title: 'Could not prepare region',
-          message: err instanceof Error ? err.message.slice(0, 200) : String(err)
-        })
-      } finally {
-        if (token === renderToken) setRendering(false)
-      }
-    }, 150)
-  })
-
   function onAudioLoaded(): void {
-    if (audioEl && isFinite(audioEl.duration) && audioEl.duration > 0) {
-      setDuration(audioEl.duration)
+    if (player && isFinite(player.duration) && player.duration > 0) {
+      setDuration(player.duration)
     }
-  }
-
-  function onRegionDragStart(e: DragEvent): void {
-    e.preventDefault()
-    const r = render()
-    if (r && !rendering()) startRenderedDrag([r])
   }
 
   // Starts playback, snapping into the selected region first if the playhead
   // sits outside it (e.g. after the file ended, or paused before the region).
+  function ensureAudioSource(row: SoundRow): boolean {
+    if (loadedAudioPath === row.path) return false
+    loadedAudioPath = row.path
+    player.load(window.api.audioUrl(row.path), row.duration)
+    return true
+  }
+
   function startPlayback(): void {
-    if (!audioEl) return
-    const region = regionBounds()
+    const row = props.row
+    if (!row) return
+    const changed = ensureAudioSource(row)
+    const region = changed ? null : regionBounds()
     if (
       region &&
-      (audioEl.ended || audioEl.currentTime < region.start || audioEl.currentTime >= region.end)
+      (player.ended || player.currentTime < region.start || player.currentTime >= region.end)
     ) {
-      audioEl.currentTime = region.start
+      player.currentTime = region.start
     }
-    audioEl.play().catch(() => {})
+    playAudio()
   }
 
   function togglePlay(): void {
-    if (!audioEl || !props.row) return
-    if (audioEl.paused) {
+    if (!player || !props.row) return
+    if (audioLoading()) {
+      player.pause()
+      return
+    }
+    if (player.paused) {
       startPlayback()
     } else {
-      audioEl.pause()
+      player.pause()
     }
   }
 
@@ -413,7 +582,10 @@ export default function WaveformPreview(props: {
 
   function onPointerMove(e: MouseEvent): void {
     if (!dragging) return
-    if (Math.abs(e.clientX - dragStartX) > DRAG_THRESHOLD_PX) dragMoved = true
+    if (!dragMoved && Math.abs(e.clientX - dragStartX) > DRAG_THRESHOLD_PX) {
+      dragMoved = true
+      player.pause()
+    }
     setSelEnd(timeFromEvent(e))
   }
 
@@ -421,142 +593,112 @@ export default function WaveformPreview(props: {
     dragging = false
     window.removeEventListener('mousemove', onPointerMove)
     window.removeEventListener('mouseup', onPointerUp)
-    if (!audioEl) return
+    if (!player) return
 
     const endTime = timeFromEvent(e)
     const isDrag = dragMoved && Math.abs(endTime - dragStartTime) >= MIN_REGION_SEC
 
     if (!isDrag) {
-      // plain click: clear any region and seek/play from that point
+      // Plain click clears the region and seeks without starting paused audio.
       setSelStart(null)
       setSelEnd(null)
       bumpRegion()
-      audioEl.currentTime = endTime
-      audioEl.play().catch(() => {})
+      player.currentTime = endTime
     } else {
       const s = Math.min(dragStartTime, endTime)
       const eTime = Math.max(dragStartTime, endTime)
       setSelStart(s)
       setSelEnd(eTime)
       bumpRegion()
-      audioEl.currentTime = s
-      audioEl.play().catch(() => {})
-      scheduleLoopCheck()
+      player.pause()
+      player.currentTime = s
     }
+    setProgress(player.currentTime)
   }
 
   // Loops playback back to the region start once it reaches the region end.
-  // Called from BOTH the native 'timeupdate' event (fires reliably even when
-  // the window is unfocused/minimized/backgrounded) and the rAF loop (fires
-  // only while the window is visible, for smooth playhead animation). rAF
-  // alone used to be the only place this ran — browsers throttle or fully
-  // suspend rAF when the app isn't the focused/visible window, so playback
-  // would silently escape the region and keep going whenever the user
-  // alt-tabbed away or the window lost focus. Returns true if it looped.
-  function enforceRegionLoop(): boolean {
-    if (!audioEl) return false
-    const region = regionBounds()
-    if (region && audioEl.currentTime >= region.end) {
-      audioEl.currentTime = region.start
-      setProgress(region.start)
-      scheduleLoopCheck()
-      return true
-    }
-    return false
-  }
+  // Looping runs on the audio thread, including when the window is unfocused.
+  createEffect(() => {
+    regionVersion()
+    player.setLoop(untrack(regionBounds))
+  })
 
-  // Precise loop point: a timer set for exactly when the playhead reaches the
-  // region end. rAF only checks every ~16ms (and stops when the window is
-  // hidden), timeupdate only every ~250ms, so relying on them alone lets
-  // playback audibly overshoot the region end before looping. Re-armed on
-  // every play/seek/loop; enforceRegionLoop re-reads the region when it fires,
-  // so a stale timer after the region changes is harmless.
-  function scheduleLoopCheck(): void {
-    clearTimeout(loopTimer)
-    if (!audioEl || audioEl.paused) return
-    const region = regionBounds()
-    if (!region) return
-    const remaining = (region.end - audioEl.currentTime) / (audioEl.playbackRate || 1)
-    loopTimer = setTimeout(
-      () => {
-        if (!enforceRegionLoop()) scheduleLoopCheck()
-      },
-      Math.max(0, remaining * 1000)
-    )
-  }
+  createEffect(() => {
+    player.playbackRate = props.varispeed
+  })
+
+  createEffect(() => {
+    player.setSumToMono(props.sumToMono)
+  })
 
   function playheadTick(): void {
-    if (!audioEl) return
+    if (!player) return
 
-    if (!audioEl.paused && !audioEl.ended) {
-      if (!enforceRegionLoop()) {
-        setProgress(audioEl.currentTime)
-      }
-      rafId = requestAnimationFrame(playheadTick)
+    if (!player.paused && !player.ended) {
+      setProgress(player.currentTime)
+      if (document.hasFocus()) rafId = requestAnimationFrame(playheadTick)
+      else playheadTimer = setTimeout(playheadTick, 1000)
     }
   }
 
   function onAudioPlay(): void {
     setPlaying(true)
     cancelAnimationFrame(rafId!)
+    clearTimeout(playheadTimer)
     rafId = requestAnimationFrame(playheadTick)
   }
 
   function onAudioPause(): void {
     setPlaying(false)
     cancelAnimationFrame(rafId!)
-    clearTimeout(loopTimer)
-    if (audioEl) setProgress(audioEl.currentTime)
+    clearTimeout(playheadTimer)
+    if (player) setProgress(player.currentTime)
   }
 
   function onAudioEnded(): void {
-    const region = regionBounds()
-    if (region && audioEl) {
-      // Region runs to the very end of the file: the element hits 'ended'
-      // before any region-end check can fire, so loop from here instead.
-      audioEl.currentTime = region.start
-      setProgress(region.start)
-      audioEl.play().catch(() => {})
-      return
-    }
     setPlaying(false)
     cancelAnimationFrame(rafId!)
+    clearTimeout(playheadTimer)
     setProgress(0)
   }
 
-  function onAudioTimeUpdate(): void {
-    if (!audioEl) return
-    // Always enforce the loop here regardless of play state or window focus
-    // — this is the reliable path. If rAF is also running (window focused)
-    // it'll usually win the race for a snappier-looking loop; this is just
-    // the backstop that keeps working when rAF can't.
-    if (enforceRegionLoop()) return
-    if (audioEl.paused || audioEl.ended) {
-      setProgress(audioEl.currentTime)
-    }
+  function syncPreviewVolume(): void {
+    player.setVolume(muted() ? 0 : volume())
+  }
+
+  function reportPlaybackError(error: unknown): void {
+    showToast({
+      type: 'error',
+      title: 'Could not load audio preview',
+      message: error instanceof Error ? error.message : String(error)
+    })
+  }
+
+  function playAudio(): void {
+    syncPreviewVolume()
+    void player.play().catch(() => {
+      /* The player reports failures through reportPlaybackError once. */
+    })
+  }
+
+  function updateVarispeed(percent: number): void {
+    props.onVarispeedChange(validateVarispeed(Number((1 + percent / 100).toFixed(3))))
   }
 
   function updateVolume(val: number): void {
-    setVolume(val)
+    if (!Number.isFinite(val)) return
+    const value = Math.max(0, Math.min(MAX_PREVIEW_VOLUME, val))
+    setVolume(value)
     // Dragging the slider while muted should unmute, otherwise the slider
     // moves but playback stays silent.
-    if (muted() && val > 0) setMuted(false)
-    if (audioEl) {
-      audioEl.volume = muted() ? 0 : val
-    }
+    if (muted() && value > 0) setMuted(false)
+    syncPreviewVolume()
   }
 
   function toggleMute(): void {
     const next = !muted()
     setMuted(next)
-    if (audioEl) {
-      audioEl.volume = next ? 0 : volume()
-    }
-  }
-
-  function requestExport(): void {
-    if (!props.row && (!props.selectedCount || props.selectedCount <= 0)) return
-    props.onExportRequest?.(regionBounds())
+    syncPreviewVolume()
   }
 
   let resizeObserver: ResizeObserver | undefined
@@ -565,26 +707,50 @@ export default function WaveformPreview(props: {
     props.onApi?.({
       togglePlay,
       play: startPlayback,
+      hasRegion: () => loadedAudioPath === props.row?.path && regionBounds() !== null,
       pause: () => {
-        if (audioEl) {
-          audioEl.pause()
+        if (player) {
+          player.pause()
           cancelAnimationFrame(rafId!)
         }
       }
     })
 
     if (canvasWrap) {
+      updateHeightLimit()
       resizeCanvas()
-      resizeObserver = new ResizeObserver(() => resizeCanvas())
+      resizeObserver = new ResizeObserver(() => {
+        updateHeightLimit()
+        resizeCanvas()
+      })
       resizeObserver.observe(canvasWrap)
+      if (dock) resizeObserver.observe(dock)
+      if (dock?.parentElement) resizeObserver.observe(dock.parentElement)
+      if (props.resizeSpace) resizeObserver.observe(props.resizeSpace)
     }
+    const blur = () => finishHeightResize()
+    const focus = () => {
+      if (!player.paused) {
+        clearTimeout(playheadTimer)
+        cancelAnimationFrame(rafId!)
+        rafId = requestAnimationFrame(playheadTick)
+      }
+    }
+    window.addEventListener('blur', blur)
+    window.addEventListener('focus', focus)
+    onCleanup(() => window.removeEventListener('blur', blur))
+    onCleanup(() => window.removeEventListener('focus', focus))
   })
 
   onCleanup(() => {
+    currentToken++
+    detailToken++
+    finishHeightResize()
+    player?.pause()
+    player.dispose()
     cancelAnimationFrame(rafId!)
-    clearTimeout(loopTimer)
     clearTimeout(loadDebounceTimer)
-    clearTimeout(renderTimer)
+    clearTimeout(playheadTimer)
     resizeObserver?.disconnect()
     window.removeEventListener('mousemove', onPointerMove)
     window.removeEventListener('mouseup', onPointerUp)
@@ -593,234 +759,291 @@ export default function WaveformPreview(props: {
   const region = (): { start: number; end: number } | null => regionBounds()
 
   return (
-    <div id="waveform-preview-dock" class="bg-[#39434e] border-t border-[#535f6c] flex flex-col shrink-0 select-none z-10">
-      {/* Top Waveform Header Bar */}
-      <div id="waveform-header-bar" class="min-h-[44px] px-3.5 py-1 bg-[#303943] border-b border-[#535f6c] flex items-center justify-between gap-3 shrink-0">
-        <div id="waveform-info-group" class="flex items-center gap-3 min-w-0 flex-1">
-          <Button
-            id="waveform-play-pause-btn"
-            variant="primary"
-            size="sm"
-            onClick={togglePlay}
-            disabled={!props.row}
-            icon={playing() ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
-            title={playing() ? 'Pause (Space)' : 'Play (Space)'}
-          >
-            <span>{playing() ? 'Pause' : 'Play'}</span>
-          </Button>
-
-          <FileAudioIcon size={15} class="text-[#aac0d3] shrink-0" />
-          <span id="waveform-sound-title" class="text-md font-medium text-[#eff4f8] truncate max-w-[400px]" title={props.row?.path}>
-            {props.row?.filename ?? 'No sound selected'}
-          </span>
-
-          {region() && (
-            <span id="waveform-region-chip" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[3px] bg-[#aac0d3]/15 border border-[#aac0d3]/30 text-md font-mono text-[#eff4f8] shrink-0">
-              <span
-                id="waveform-region-drag-handle"
-                class="cursor-grab active:cursor-grabbing text-[#aac0d3] hover:text-white transition-colors flex items-center"
-                draggable={!rendering() && !!render()}
-                onDragStart={onRegionDragStart}
-                title={
-                  rendering()
-                    ? 'Preparing region for drag…'
-                    : render()
-                      ? 'Drag this region into another app (e.g. Resolve, Audacity). A copy is kept in the Drag Exports folder.'
-                      : 'Region unavailable to drag'
-                }
-              >
-                {rendering() ? <RefreshCwIcon size={12} class="animate-spin" /> : <GripVerticalIcon size={12} />}
-              </span>
-              <span id="waveform-region-time-bounds">
-                {formatTime(region()!.start)} – {formatTime(region()!.end)}
-              </span>
-              <button
-                id="waveform-region-clear-btn"
-                type="button"
-                class="w-4 h-4 flex items-center justify-center rounded text-[#c1cbd5] hover:text-white transition-colors cursor-pointer"
-                title="Clear region selection"
-                onClick={() => {
-                  setSelStart(null)
-                  setSelEnd(null)
-                  bumpRegion()
-                }}
-              >
-                <XIcon size={12} />
-              </button>
-            </span>
-          )}
-
-        </div>
-
-        {/* Volume control slammed to the right on the same line as the play button */}
-        <div id="waveform-volume-control" class="flex items-center gap-2.5 px-3 h-8 min-h-[32px] rounded-[3px] bg-[#333d48] border border-[#535f6c] shrink-0" title="Volume — Double-click slider to reset to 100%">
-          <IconButton
-            id="waveform-mute-btn"
-            size="xs"
-            onClick={toggleMute}
-            tooltip={muted() ? 'Unmute' : 'Mute'}
-          >
-            {muted() || volume() === 0 ? <VolumeXIcon size={14} /> : <Volume2Icon size={14} />}
-          </IconButton>
-          <input
-            id="waveform-volume-slider"
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            value={muted() ? 0 : volume()}
-            onInput={(e) => updateVolume(parseFloat(e.currentTarget.value))}
-            onDblClick={() => updateVolume(1)}
-            class="w-36 md:w-44 accent-[#aac0d3] h-2 cursor-pointer"
-          />
-          <span id="waveform-volume-readout" class="font-mono text-md text-[#c1cbd5] tabular-nums w-12 text-right select-none">
-            {muted() ? '0%' : `${Math.round(volume() * 100)}%`}
-          </span>
-        </div>
+    <div
+      id="waveform-preview-dock"
+      ref={dock}
+      class="bg-[var(--bg-panel-header)] border-t border-[var(--border-color)] flex flex-col shrink-0 select-none z-10"
+    >
+      <div
+        id="waveform-height-handle"
+        role="separator"
+        tabIndex={0}
+        aria-orientation="horizontal"
+        aria-label="Resize waveform preview"
+        aria-controls="waveform-canvas-container"
+        aria-valuemin={MIN_WAVEFORM_HEIGHT}
+        aria-valuemax={maximumHeight()}
+        aria-valuenow={Math.round(previewHeight())}
+        class="h-2 shrink-0 w-full cursor-row-resize touch-none flex items-center justify-center hover:bg-[var(--accent-subtle)] focus-visible:outline focus-visible:outline-[var(--accent-color)]"
+        title="Drag up to enlarge the waveform; drag down to reduce it. Arrow keys also resize."
+        onPointerDown={startHeightResize}
+        onPointerMove={moveHeightResize}
+        onPointerUp={(event) => finishHeightResize(false, event.pointerId)}
+        onPointerCancel={(event) => finishHeightResize(true, event.pointerId)}
+        onLostPointerCapture={(event) => finishHeightResize(false, event.pointerId)}
+        onKeyDown={onResizeKey}
+      >
+        <span class="w-12 h-px bg-[var(--border-color)] pointer-events-none" />
       </div>
-
       {/* Waveform Canvas Area - Extra breathing room & height */}
-      <div id="waveform-canvas-container" class="studio-waveform relative w-full h-60 cursor-crosshair overflow-hidden px-2 py-1.5" ref={canvasWrap} onMouseDown={onPointerDown}>
-        <canvas id="waveform-canvas" ref={canvas} class="w-full h-full block" />
+      <div
+        id="waveform-canvas-container"
+        class="studio-waveform relative w-full cursor-crosshair overflow-hidden px-2 py-1.5"
+        style={{ height: `${previewHeight()}px` }}
+        ref={canvasWrap}
+        onMouseDown={onPointerDown}
+      >
+        <canvas
+          id="waveform-canvas"
+          ref={canvas}
+          class="w-full h-full block"
+          role="img"
+          aria-label={`Normalized waveform with ${channelCount()} channels displayed`}
+          title="Normalized waveform display; channel balance is preserved."
+        />
         {loadError() && !loading() && (
-          <div id="waveform-error-overlay" class="absolute inset-0 flex items-center justify-center px-6 text-center text-md text-red-300 bg-[#333d48]/80">
+          <div
+            id="waveform-error-overlay"
+            class="absolute inset-0 flex items-center justify-center px-6 text-center text-md text-red-300 bg-[var(--bg-input)]/80"
+          >
             Couldn't read this file: {loadError()}
           </div>
         )}
         {loading() && (
-          <div id="waveform-loading-overlay" class="absolute inset-0 flex items-center justify-center gap-2 bg-[#333d48]/80 backdrop-blur-xs text-md text-[#c1cbd5]">
-            <RefreshCwIcon size={16} class="animate-spin text-[#aac0d3]" />
+          <div
+            id="waveform-loading-overlay"
+            class="absolute inset-0 flex items-center justify-center gap-2 bg-[var(--bg-input)]/80 backdrop-blur-xs text-md text-[var(--text-muted)]"
+          >
+            <RefreshCwIcon size={16} class="animate-spin text-[var(--accent-color)]" />
             <span>Generating waveform…</span>
           </div>
         )}
       </div>
 
-      <Show when={props.row}>
-        <div class="flex items-center gap-2 px-3 py-1 bg-[#303943]" aria-label="Waveform zoom" onKeyDown={event => event.stopPropagation()}>
-          <Button size="sm" aria-label="Zoom out waveform" disabled={zoom() <= 1}
-            onClick={() => changeZoom(zoom() / 2)}>−</Button>
-          <Button size="sm" aria-label="Zoom in waveform" disabled={!peaks()?.length || zoom() >= 16}
-            onClick={() => changeZoom(zoom() * 2)}>+</Button>
-          <Button size="sm" aria-label="Show full waveform" disabled={zoom() <= 1}
-            onClick={() => changeZoom(1)}>{zoom() === 1 ? 'Full' : `${zoom()}× · Reset`}</Button>
-          <Show when={zoom() > 1}>
-            <input class="min-w-0 flex-1 accent-[#f2bf94]" type="range" aria-label="Scroll waveform"
-              min={0} max={maxViewStart()} step="any" value={visibleStart()}
-              onInput={e => setViewStart(Number(e.currentTarget.value))} />
-          </Show>
-        </div>
-      </Show>
-
       {/* Playback / Export Sub-Toolbar */}
-      <div id="waveform-footer-toolbar" class="min-h-[44px] px-3.5 py-1 bg-[#39434e] border-t border-[#535f6c] flex items-center justify-between gap-3 shrink-0">
-        <div id="waveform-time-readout" class="font-mono text-md text-[#c1cbd5] tabular-nums flex items-center gap-1">
-          <span class="text-[#aac0d3] font-medium">{formatTime(progress())}</span>
-          <span class="text-[#c1cbd5]/40 mx-0.5">/</span>
+      <div
+        id="waveform-footer-toolbar"
+        class="min-h-[36px] px-3.5 py-1 bg-[var(--bg-panel-header)] border-t border-[var(--border-color)] flex items-center gap-2 shrink-0 overflow-x-auto whitespace-nowrap [&_button]:text-sm! [&_button]:leading-5!"
+      >
+        <Button
+          id="waveform-play-pause-btn"
+          variant="primary"
+          size="xs"
+          onClick={togglePlay}
+          disabled={!props.row}
+          icon={playButtonIcon()}
+          title={
+            audioLoading() ? 'Cancel audio loading' : playing() ? 'Pause (Space)' : 'Play (Space)'
+          }
+        >
+          <span>{audioLoading() ? 'Loading…' : playing() ? 'Pause' : 'Play'}</span>
+        </Button>
+
+        <div
+          id="waveform-time-readout"
+          class="font-mono text-sm text-[var(--text-muted)] tabular-nums flex items-center gap-1 shrink-0"
+        >
+          <span class="text-[var(--accent-color)] font-medium">{formatTime(progress())}</span>
+          <span class="text-[var(--text-muted)]/40 mx-0.5">/</span>
           <span>{formatTime(duration())}</span>
         </div>
 
-        <div id="waveform-footer-actions" class="flex flex-wrap justify-end items-center gap-2">
-        <Show when={props.onDirectSpot}>
-          <Button
-            id="waveform-prepare-spot-btn"
-            variant="primary"
-            size="sm"
-            disabled={!props.row || props.directSpotBusy || (props.selectedCount ?? 0) > 1}
-            title={regionBounds() ? 'Place the selected region in Pro Tools' : 'Place the whole file in Pro Tools'}
-            onClick={() => {
-              audioEl?.pause()
-              props.onDirectSpot?.(regionBounds())
-            }}
+        <Show when={props.row}>
+          <div
+            class="flex items-center gap-2 flex-1 min-w-0 overflow-x-auto dcc-scroll [&>*]:shrink-0"
+            style={{ '--preview-slider-width': '18rem' }}
+            aria-label="Waveform controls"
+            onKeyDown={(event) => event.stopPropagation()}
           >
-            {props.directSpotBusy ? 'Spotting…' : 'Prepare & Spot'}
-          </Button>
+            <Show when={waveform()}>
+              {(data) => (
+                <span id="waveform-channel-count" class="text-[var(--text-muted)] text-sm mr-2">
+                  {data().sourceChannels > MAX_WAVEFORM_CHANNELS
+                    ? `${data().channels.length} of ${data().sourceChannels} channels`
+                    : `${data().sourceChannels} ${data().sourceChannels === 1 ? 'channel' : 'channels'}`}
+                </span>
+              )}
+            </Show>
+            <Button
+              size="xs"
+              aria-label="Zoom out waveform"
+              disabled={zoom() <= 1}
+              onClick={() => changeZoom(zoom() / 2)}
+            >
+              −
+            </Button>
+            <Button
+              size="xs"
+              aria-label="Zoom in waveform"
+              disabled={!waveform()?.channels[0]?.length || zoom() >= 16}
+              onClick={() => changeZoom(zoom() * 2)}
+            >
+              +
+            </Button>
+            <Button
+              size="xs"
+              aria-label="Show full waveform"
+              disabled={zoom() <= 1}
+              onClick={() => changeZoom(1)}
+            >
+              {zoom() === 1 ? 'Full' : `${zoom()}× · Reset`}
+            </Button>
+            <div
+              id="waveform-volume-control"
+              class="flex items-center gap-2 h-7 shrink-0"
+              title="Volume — Option + click or double-click slider to reset to 100%"
+            >
+              <IconButton
+                id="waveform-mute-btn"
+                size="xs"
+                onClick={toggleMute}
+                tooltip={muted() ? 'Unmute' : 'Mute'}
+              >
+                {muted() || volume() === 0 ? <VolumeXIcon size={14} /> : <Volume2Icon size={14} />}
+              </IconButton>
+              <input
+                id="waveform-volume-slider"
+                aria-label="Preview volume"
+                type="range"
+                min="0"
+                max={MAX_PREVIEW_VOLUME}
+                step="0.01"
+                value={muted() ? 0 : volume()}
+                onInput={(e) => updateVolume(parseFloat(e.currentTarget.value))}
+                onPointerDown={(event) => {
+                  if (event.altKey) {
+                    event.preventDefault()
+                    updateVolume(1)
+                  }
+                }}
+                onClick={(event) => {
+                  if (event.altKey) updateVolume(1)
+                }}
+                onDblClick={() => updateVolume(1)}
+                style={{ width: 'var(--preview-slider-width)' }}
+                class="shrink-0 accent-[var(--accent-color)] h-2 cursor-pointer"
+              />
+              <span
+                id="waveform-volume-readout"
+                class="font-mono text-sm text-[var(--text-muted)] tabular-nums w-10 text-right select-none"
+              >
+                {muted() ? '0%' : `${Math.round(volume() * 100)}%`}
+              </span>
+            </div>
+            <div
+              id="waveform-varispeed-control"
+              class="flex items-center gap-2 h-7 shrink-0"
+              title="Varispeed — Option + click resets to 0%. Applies to playback, exports and ProTools."
+            >
+              <label for="waveform-varispeed-slider" class="text-sm text-[var(--text-muted)]">
+                Varispeed
+              </label>
+              <input
+                id="waveform-varispeed-slider"
+                type="range"
+                aria-label="Varispeed"
+                aria-valuetext={varispeedLabel(props.varispeed)}
+                min="-99"
+                max="100"
+                step="0.1"
+                value={Number(((props.varispeed - 1) * 100).toFixed(1))}
+                style={{ width: 'var(--preview-slider-width)' }}
+                class="shrink-0 accent-[var(--accent-color)] h-2 cursor-pointer"
+                onPointerDown={(event) => {
+                  if (event.altKey) {
+                    event.preventDefault()
+                    updateVarispeed(0)
+                  }
+                }}
+                onClick={(event) => {
+                  if (event.altKey) updateVarispeed(0)
+                }}
+                onInput={(event) => updateVarispeed(Number(event.currentTarget.value))}
+              />
+              <span
+                id="waveform-varispeed-readout"
+                class="font-mono text-sm tabular-nums w-14 text-left select-none"
+              >
+                {varispeedLabel(props.varispeed)}
+              </span>
+            </div>
+            <label
+              class="flex items-center gap-2 h-7 shrink-0 cursor-pointer select-none text-sm"
+              title="Average all source channels into one mono channel. Applies to playback, exports and ProTools."
+            >
+              <input
+                id="waveform-sum-to-mono"
+                type="checkbox"
+                checked={props.sumToMono}
+                class="accent-[var(--accent-color)] cursor-pointer"
+                onChange={(event) => props.onSumToMonoChange(event.currentTarget.checked)}
+              />
+              <span>Sum to Mono</span>
+            </label>
+            <Show when={zoom() > 1}>
+              <input
+                class="w-36 shrink-0 accent-[var(--accent-color)]"
+                type="range"
+                aria-label="Scroll waveform"
+                min={0}
+                max={maxViewStart()}
+                step="any"
+                value={visibleStart()}
+                onInput={(e) => setViewStart(Number(e.currentTarget.value))}
+              />
+            </Show>
+          </div>
         </Show>
-        <Button
-          id="waveform-protools-btn"
-          variant="default"
-          size="sm"
-          disabled={!props.row || props.directSpotBusy}
-          onClick={() => {
-            audioEl?.pause()
-            props.onProToolsRequest?.(regionBounds())
-          }}
-        >
-          Pro Tools…
-        </Button>
-        <Button
-          id="waveform-effects-btn"
-          variant="default"
-          size="sm"
-          onClick={() => {
-            audioEl?.pause()
-            props.onEffectsRequest?.(regionBounds())
-          }}
-          disabled={!props.row && (!props.selectedCount || props.selectedCount <= 0)}
-          icon={<SlidersIcon size={13} />}
-          title="Reverse, pitch, speed, fades and loudness, rendered to new files (Ctrl+P)"
-        >
-          <span>Effects…</span>
-        </Button>
-        <Button
-          id="waveform-slice-btn"
-          variant="default"
-          size="sm"
-          onClick={() => {
-            audioEl?.pause()
-            props.onSliceRequest?.(regionBounds())
-          }}
-          disabled={!props.row}
-          icon={<ScissorsIcon size={13} />}
-          title="Open the Slicer to cut this sound into multiple files (Ctrl+K)"
-        >
-          <span>Slice…</span>
-        </Button>
-        <Button
-          id="waveform-loop-btn"
-          variant="default"
-          size="sm"
-          onClick={() => {
-            audioEl?.pause()
-            props.onLoopRequest?.(regionBounds())
-          }}
-          disabled={!props.row}
-          icon={<RepeatIcon size={13} />}
-          title="Make a seamless loop from this sound or the selected region (Ctrl+L)"
-        >
-          <span>Loop…</span>
-        </Button>
-        <Button
-          id="waveform-export-btn"
-          variant="primary"
-          size="sm"
-          onClick={requestExport}
-          disabled={!props.row && (!props.selectedCount || props.selectedCount <= 0)}
-          icon={<DownloadIcon size={13} />}
-        >
-          <span>
-            {region()
-              ? 'Export Region…'
-              : (props.selectedCount && props.selectedCount > 1)
-                ? `Export ${props.selectedCount} Sounds…`
-                : 'Export File…'}
+
+        {region() && (
+          <span
+            id="waveform-region-chip"
+            class="inline-flex items-center gap-1.5 h-7 px-2 py-0 rounded-[3px] bg-[var(--accent-color)]/15 border border-[var(--accent-color)]/30 text-sm font-mono text-[var(--text-main)] shrink-0"
+          >
+            <span id="waveform-region-time-bounds">
+              {formatTime(region()!.start)} – {formatTime(region()!.end)}
+            </span>
+            <button
+              id="waveform-region-clear-btn"
+              type="button"
+              class="w-4 h-4 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-white transition-colors cursor-pointer"
+              title="Clear region selection"
+              onClick={() => {
+                setSelStart(null)
+                setSelEnd(null)
+                bumpRegion()
+              }}
+            >
+              <XIcon size={12} />
+            </button>
           </span>
-        </Button>
+        )}
+
+        <div
+          id="waveform-footer-actions"
+          class="ml-auto flex justify-end items-center gap-2 shrink-0"
+        >
+          <Show when={props.onDirectSpot}>
+            <Button
+              id="waveform-prepare-spot-btn"
+              variant="primary"
+              size="xs"
+              disabled={!props.row || props.directSpotBusy || (props.selectedCount ?? 0) > 1}
+              title={
+                regionBounds()
+                  ? 'Place the selected region in Pro Tools'
+                  : 'Place the whole file in Pro Tools'
+              }
+              onClick={() => {
+                player?.pause()
+                props.onDirectSpot?.(regionBounds())
+              }}
+            >
+              {props.directSpotBusy ? 'Spotting…' : 'Prepare & Spot'}
+            </Button>
+          </Show>
         </div>
       </div>
-
-      <audio
-        id="waveform-audio-element"
-        ref={audioEl}
-        preload="auto"
-        onPlay={onAudioPlay}
-        onPause={onAudioPause}
-        onPlaying={scheduleLoopCheck}
-        onSeeked={scheduleLoopCheck}
-        onTimeUpdate={onAudioTimeUpdate}
-        onLoadedMetadata={onAudioLoaded}
-        onEnded={onAudioEnded}
-        style={{ display: 'none' }}
-      />
     </div>
   )
 }

@@ -3,7 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
-import { DB_FILENAME, countMatchingSounds, getFolderTree, openDatabase, searchSounds } from './db'
+import { DB_FILENAME, countMatchingSounds, getSoundStates, openDatabase, restoreSoundStates, searchSounds, setCategory } from './db'
 import { reindexFolder } from './indexer'
 
 let folder: string
@@ -46,20 +46,6 @@ describe('folder filter', () => {
     expect(names(searchSounds(db, params))).toEqual(['door slam.wav'])
     expect(countMatchingSounds(db, params)).toBe(1)
     expect(countMatchingSounds(db, { query: 'door' })).toBe(4)
-  })
-})
-
-describe('getFolderTree', () => {
-  it('lists folders with recursive counts', () => {
-    const tree = getFolderTree(db, folder)
-    expect(tree.count).toBe(6)
-    expect(tree.children.map((c) => [c.name, c.count])).toEqual([
-      ['Ambiences', 1],
-      ['Foley', 2],
-      ['Foley2', 1],
-      ['Whooshes', 1]
-    ])
-    expect(tree.children[1].children.map((c) => c.name)).toEqual(['Cloth'])
   })
 })
 
@@ -119,7 +105,12 @@ describe('upgrading an existing library database', () => {
       const params = { query: 'heavy storm' }
       expect(countMatchingSounds(upgraded, params)).toBe(1)
       const [row] = searchSounds(upgraded, params)
-      expect(row.favorite).toBe(true)
+      // Retain unrelated data in older catalogs without exposing it in the app.
+      const state = getSoundStates(upgraded, [row.path])
+      setCategory(upgraded, row.path, 'Temporary category', null)
+      restoreSoundStates(upgraded, state)
+      expect(searchSounds(upgraded, params)[0].category).toBe(row.category)
+      expect(upgraded.prepare('SELECT favorite FROM sounds WHERE path = ?').get(row.path)?.favorite).toBe(1)
       const folderCol = upgraded.prepare('SELECT folder FROM sounds').get() as { folder: string }
       expect(folderCol.folder).toBe(join('Rain', 'Heavy'))
       upgraded.close()

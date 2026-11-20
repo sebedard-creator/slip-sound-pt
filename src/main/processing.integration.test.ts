@@ -1,12 +1,11 @@
 // Runs the real bundled ffmpeg over generated signals and checks the audio that comes out.
 import { execFileSync } from 'child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import ffmpegPath from 'ffmpeg-static'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { exportRegion, getCapabilities, measureLoudness } from './export'
-import { DEFAULT_PROCESSING, type ProcessingSettings } from '../shared/processing'
+import { exportRegion } from './export'
 
 let dir: string
 const RATE = 48000
@@ -70,14 +69,9 @@ function readWav(path: string): Wav {
   throw new Error('no data chunk')
 }
 
-const settings = (patch: Partial<ProcessingSettings>): ProcessingSettings => ({
-  ...DEFAULT_PROCESSING,
-  ...patch
-})
-
 async function render(
   source: string,
-  patch: Partial<ProcessingSettings>,
+  varispeed = 1,
   opts: { bitDepth?: 24 | 32 } = {}
 ): Promise<Wav> {
   const dest = join(dir, `out-${Math.random().toString(36).slice(2)}.wav`)
@@ -87,7 +81,7 @@ async function render(
     format: 'wav',
     sampleRate: RATE,
     bitDepth: opts.bitDepth ?? 32,
-    processing: settings(patch)
+    varispeed
   })
   return readWav(dest)
 }
@@ -116,126 +110,131 @@ beforeAll(() => {
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-describe('processing with real ffmpeg', () => {
-  it('leaves audio untouched when nothing is enabled', async () => {
-    const w = await render(tone, {})
+describe('varispeed with real ffmpeg', () => {
+  it('leaves audio untouched at normal speed', async () => {
+    const w = await render(tone)
     expect(seconds(w)).toBeCloseTo(2, 2)
     expect(peak(w.data[0])).toBeCloseTo(0.5, 2)
   })
 
-  it('reverses: the loud end comes first', async () => {
-    const w = await render(swell, { reverse: true })
-    const tenth = Math.floor(w.data[0].length / 10)
-    expect(rms(w.data[0].subarray(0, tenth))).toBeGreaterThan(rms(w.data[0].subarray(-tenth)) * 5)
-  })
-
-  it('varispeed 2x halves duration and doubles pitch', async () => {
-    const w = await render(tone, { speed: 2 })
-    expect(seconds(w)).toBeCloseTo(1, 1)
-    expect(frequency(w.data[0], w.rate)).toBeCloseTo(880, -1)
-  })
-
-  it('stretch 2x halves duration and keeps pitch', async () => {
-    const w = await render(tone, { speed: 2, speedMode: 'stretch' })
-    expect(seconds(w)).toBeCloseTo(1, 1)
-    expect(Math.abs(frequency(w.data[0], w.rate) - 440)).toBeLessThan(440 * 0.03)
-  })
-
-  it('pitch +12 doubles frequency and keeps duration', async () => {
-    const w = await render(tone, { pitch: 12 })
-    expect(Math.abs(seconds(w) - 2)).toBeLessThan(0.05)
-    expect(Math.abs(frequency(w.data[0], w.rate) - 880)).toBeLessThan(880 * 0.03)
-  })
-
-  it('sums to one channel without clipping correlated stereo', async () => {
-    const w = await render(stereo, { mono: true })
-    expect(w.channels).toBe(1)
+  it.each([0.5, 1.5, 2])('links pitch and duration at %sx', async rate => {
+    const w = await render(tone, rate)
+    expect(Math.abs(seconds(w) - 2 / rate)).toBeLessThan(1 / RATE)
+    expect(Math.abs(frequency(w.data[0], w.rate) - 440 * rate)).toBeLessThan(2)
     expect(peak(w.data[0])).toBeCloseTo(0.5, 2)
   })
 
-  it('fades both ends to silence and leaves the middle alone', async () => {
-    const w = await render(tone, { fadeIn: 0.2, fadeOut: 0.2 })
-    const x = w.data[0]
-    expect(Math.abs(x[0])).toBeLessThan(0.01)
-    expect(peak(x.subarray(-48))).toBeLessThan(0.01)
-    expect(peak(x.subarray(x.length / 2 - 2400, x.length / 2 + 2400))).toBeCloseTo(0.5, 2)
+  it('supports -99% with a hundredfold duration', async () => {
+    const short = generate('short.wav', '0.4*sin(2*PI*440*t)', 0.1)
+    const w = await render(short, 0.01)
+    expect(seconds(w)).toBeCloseTo(10, 3)
+    expect(Math.abs(frequency(w.data[0], w.rate) - 4.4)).toBeLessThan(0.2)
   })
 
-  it('boosts the selected EQ frequency without changing duration or channel layout', async () => {
-    const source = generate('eq-stereo.wav', '0.1*sin(2*PI*1000*t)|0.1*sin(2*PI*8000*t)', 1)
-    const eq = DEFAULT_PROCESSING.eq.map(band => band.frequency === 1000 ? { ...band, gainDb: 12, q: 4 } : band)
-    const input = readWav(source)
-    const output = await render(source, { eq })
-    expect(output.channels).toBe(2)
-    expect(seconds(output)).toBe(seconds(input))
-    const gain = (channel: number): number =>
-      20 * Math.log10(rms(output.data[channel].subarray(4800)) / rms(input.data[channel].subarray(4800)))
-    expect(gain(0)).toBeCloseTo(12, 1)
-    expect(Math.abs(gain(1))).toBeLessThan(0.1)
+  it('trims in source coordinates before changing speed', async () => {
+    const dest = join(dir, 'region.wav')
+    await exportRegion({ sourcePath: swell, destPath: dest, format: 'wav', sampleRate: RATE,
+      bitDepth: 32, start: 0.5, end: 1.5, varispeed: 0.5 })
+    const w = readWav(dest)
+    expect(seconds(w)).toBeCloseTo(2, 3)
+    expect(Math.abs(frequency(w.data[0], w.rate) - 220)).toBeLessThanOrEqual(1)
+    expect(rms(w.data[0].subarray(-4800))).toBeGreaterThan(rms(w.data[0].subarray(0, 4800)) * 2)
   })
 
-  it('applies high-pass and low-pass bands even at zero gain', async () => {
-    const source = generate('eq-pass.wav', '0.1*sin(2*PI*100*t)|0.1*sin(2*PI*8000*t)', 1)
-    const input = readWav(source)
-    for (const filter of ['highpass', 'lowpass'] as const) {
-      const index = filter === 'highpass' ? 0 : 2
-      const eq = DEFAULT_PROCESSING.eq.map((band, i) => i === index
-        ? { ...band, filter, frequency: 1000, q: 0.71 }
-        : band)
-      const output = await render(source, { eq })
-      const cut = index === 0 ? 0 : 1
-      expect(rms(output.data[cut].subarray(4800))).toBeLessThan(rms(input.data[cut]) * 0.03)
-      expect(rms(output.data[1 - cut].subarray(4800))).toBeCloseTo(rms(input.data[1 - cut]), 3)
+  it('preserves eight independent channels at the destination rate', async () => {
+    const multi = generate('eight.wav', Array.from({ length: 8 }, (_, ch) =>
+      `${0.08 * (ch + 1)}*sin(2*PI*${200 * (ch + 1)}*t)`).join('|'), 0.5)
+    const dest = join(dir, 'eight-out.wav')
+    await exportRegion({ sourcePath: multi, destPath: dest, format: 'wav', sampleRate: 44100,
+      bitDepth: 32, varispeed: 0.5 })
+    const w = readWav(dest)
+    expect(w.channels).toBe(8)
+    expect(w.rate).toBe(44100)
+    expect(seconds(w)).toBeCloseTo(1, 3)
+    for (let ch = 0; ch < 8; ch++) {
+      expect(Math.abs(frequency(w.data[ch], w.rate) - 100 * (ch + 1))).toBeLessThan(2)
+      expect(peak(w.data[ch])).toBeCloseTo(0.08 * (ch + 1), 2)
     }
   })
 
-  it('applies plain gain', async () => {
-    const w = await render(tone, { gainDb: -6 })
-    expect(peak(w.data[0])).toBeCloseTo(0.5 * Math.pow(10, -6 / 20), 2)
-  })
-
-  it('peak-normalizes to the target', async () => {
-    const w = await render(tone, { gainMode: 'peak', peakDb: -1 })
-    expect(20 * Math.log10(peak(w.data[0]))).toBeCloseTo(-1, 1)
-  })
-
-  it('loudness-normalizes to the LUFS target', async () => {
-    const dest = join(dir, 'lufs.wav')
-    await exportRegion({
-      sourcePath: tone,
-      destPath: dest,
-      format: 'wav',
-      sampleRate: RATE,
-      bitDepth: 32,
-      processing: settings({ gainMode: 'lufs', lufs: -20, truePeakDb: -1 })
-    })
-    const m = await measureLoudness({ sourcePath: dest })
-    expect(m.integrated).not.toBeNull()
-    expect(Math.abs((m.integrated as number) + 20)).toBeLessThan(0.5)
-  })
-
-  it('processes only the trimmed region', async () => {
-    const dest = join(dir, 'region.wav')
-    await exportRegion({
-      sourcePath: swell,
-      destPath: dest,
-      format: 'wav',
-      sampleRate: RATE,
-      bitDepth: 32,
-      start: 0.5,
-      end: 1.5,
-      processing: settings({ speed: 0.5 })
-    })
-    expect(seconds(readWav(dest))).toBeCloseTo(2, 1)
+  it('exports AIFF through the decoder when the fast header reader has no sample rate', async () => {
+    const source = join(dir, 'aiff-source.aiff')
+    // Build a PCM AIFF fixture directly: the Monterey FFmpeg supports reading
+    // AIFF, but deliberately only encodes the application's WAV/OGG outputs.
+    const frames = RATE * 2
+    const fixture = Buffer.alloc(54 + frames * 2)
+    fixture.write('FORM')
+    fixture.writeUInt32BE(fixture.length - 8, 4)
+    fixture.write('AIFFCOMM', 8)
+    fixture.writeUInt32BE(18, 16)
+    fixture.writeUInt16BE(1, 20)
+    fixture.writeUInt32BE(frames, 22)
+    fixture.writeUInt16BE(16, 26)
+    // 48000 Hz in AIFF's 80-bit extended floating-point representation.
+    Buffer.from('400ebb80000000000000', 'hex').copy(fixture, 28)
+    fixture.write('SSND', 38)
+    fixture.writeUInt32BE(8 + frames * 2, 42)
+    for (let i = 0; i < frames; i++) {
+      fixture.writeInt16BE(Math.round(16384 * Math.sin(2 * Math.PI * 440 * i / RATE)), 54 + i * 2)
+    }
+    writeFileSync(source, fixture)
+    const dest = join(dir, 'aiff-export.wav')
+    await exportRegion({ sourcePath: source, destPath: dest, format: 'wav', sampleRate: 44100,
+      bitDepth: 32, varispeed: 0.5 })
+    const w = readWav(dest)
+    expect(seconds(w)).toBeCloseTo(4, 3)
+    expect(Math.abs(frequency(w.data[0], w.rate) - 220)).toBeLessThan(1)
   })
 
   it('writes real 24-bit files', async () => {
-    const w = await render(tone, { reverse: true }, { bitDepth: 24 })
+    const w = await render(stereo, 2, { bitDepth: 24 })
     expect(w.bits).toBe(24)
+    expect(w.channels).toBe(2)
   })
 
-  it('detects filters in the bundled ffmpeg', async () => {
-    const caps = await getCapabilities()
-    expect(caps.ebur128).toBe(true)
+  it.each([1, 2, 3, 8])('averages %s correlated channels without raising their peaks', async channels => {
+    const source = generate(`correlated-${channels}.wav`, Array(channels).fill('0.95').join('|'), 0.25)
+    const original = readFileSync(source)
+    const dest = join(dir, `mono-${channels}.wav`)
+    await exportRegion({ sourcePath: source, destPath: dest, format: 'wav', sampleRate: RATE,
+      bitDepth: 32, sumToMono: true })
+    const w = readWav(dest)
+    expect(w.channels).toBe(1)
+    expect(seconds(w)).toBeCloseTo(0.25, 4)
+    expect(peak(w.data[0])).toBeCloseTo(0.95, 5)
+    expect(readFileSync(source)).toEqual(original)
+  })
+
+  it('includes all eight channels equally in the mono output', async () => {
+    const source = generate('independent-eight.wav', Array.from({ length: 8 }, (_, ch) =>
+      `0.4*sin(2*PI*${200 * (ch + 1)}*t)`).join('|'), 0.25)
+    const dest = join(dir, 'independent-mono.wav')
+    await exportRegion({ sourcePath: source, destPath: dest, format: 'wav', sampleRate: RATE,
+      bitDepth: 32, sumToMono: true })
+    const input = readWav(source)
+    const output = readWav(dest)
+    expect(output.channels).toBe(1)
+    let maxDifference = 0
+    for (let frame = 0; frame < output.data[0].length; frame++) {
+      const average = input.data.reduce((sum, channel) => sum + channel[frame] / 8, 0)
+      maxDifference = Math.max(maxDifference, Math.abs(output.data[0][frame] - average))
+    }
+    expect(maxDifference).toBeLessThan(0.000001)
+  })
+
+  it('cancels opposite-polarity channels and combines mono with source trimming and varispeed', async () => {
+    const source = generate('opposite.wav', '0.9*sin(2*PI*440*t)|-0.9*sin(2*PI*440*t)', 1)
+    const dest = join(dir, 'opposite-mono.wav')
+    await exportRegion({ sourcePath: source, destPath: dest, format: 'wav', sampleRate: 44100,
+      bitDepth: 32, start: 0.25, end: 0.75, varispeed: 0.5, sumToMono: true })
+    const w = readWav(dest)
+    expect(w.channels).toBe(1)
+    expect(w.rate).toBe(44100)
+    expect(seconds(w)).toBeCloseTo(1, 4)
+    expect(peak(w.data[0])).toBeLessThan(0.000001)
+  })
+
+  it.each([0, -1, 2.01, NaN, Infinity])('rejects invalid rate %s before rendering', async rate => {
+    await expect(render(tone, rate)).rejects.toThrow('Varispeed')
   })
 })

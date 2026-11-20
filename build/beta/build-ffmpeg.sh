@@ -49,6 +49,6 @@ tar xf "$archives/ffmpeg-6.1.1.tar.xz"
     --enable-parser=aac,flac,mpegaudio,opus,vorbis \
     --enable-muxer=wav,ogg,pcm_f32le,null \
     --enable-encoder=pcm_s16le,pcm_s24le,pcm_f32le,libvorbis \
-    --enable-filter='abuffer,abuffersink,aevalsrc,aformat,afade,aresample,asetrate,asetpts,asplit,atrim,atempo,areverse,ebur128,equalizer,highpass,lowpass,pan,volume'
+    --enable-filter='abuffer,abuffersink,join,aevalsrc,aformat,aresample,asetrate,asetpts,asplit,atrim,pan'
   make -j"$jobs" ffmpeg
 )

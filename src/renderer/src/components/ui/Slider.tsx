@@ -85,7 +85,7 @@ export function Slider(rawProps: SliderProps) {
           class="absolute w-2.5 h-3.5 bg-white border border-black/40 shadow-sm top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-[1px] group-hover:scale-110 transition-transform"
           style={{
             left: `${percentage()}%`,
-            background: isDragging() ? 'var(--accent-color)' : '#e2e8f0',
+            background: isDragging() ? 'var(--accent-color)' : 'var(--text-main)',
           }}
         />
       </div>

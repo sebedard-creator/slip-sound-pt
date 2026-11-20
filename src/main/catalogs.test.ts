@@ -1,10 +1,51 @@
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  opendir,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { activateCatalog, catalogOnline, catalogView, listCatalogs, reconnectCatalog } from './catalogs'
-import { countMatchingSounds, searchSounds, setFavorite } from './db'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  activateCatalog,
+  catalogOnline,
+  catalogView,
+  deleteCatalog,
+  hideCatalog,
+  listCatalogs,
+  reconnectCatalog
+} from './catalogs'
+import {
+  clearCategories,
+  clearCategory,
+  countMatchingSounds,
+  getCategoryFacets,
+  openDatabase,
+  searchSounds,
+  setCategory
+} from './db'
 import { reindexFolder } from './indexer'
+
+vi.mock('./catalogReaders', () => ({
+  readCatalog: async (filename: string, query: { folder: string }) => {
+    const { openDatabase } = await import('./db')
+    const prepared = openDatabase(query.folder, filename)
+    prepared.close()
+    return true
+  }
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...actual, opendir: vi.fn(actual.opendir) }
+})
 
 function chunk(name: string, content: Buffer): Buffer {
   const head = Buffer.alloc(8)
@@ -13,28 +54,69 @@ function chunk(name: string, content: Buffer): Buffer {
   return Buffer.concat([head, content, Buffer.alloc(content.length % 2)])
 }
 
-function wave(xml: string): Buffer {
+function wave(
+  xml: string | Buffer,
+  description: string | null = 'Détonation synthétique',
+  extraChunks: Buffer[] = [],
+  channels = 2
+): Buffer {
+  const byteRate = 48000 * channels * 2
   const fmt = Buffer.alloc(16)
   fmt.writeUInt16LE(1, 0)
-  fmt.writeUInt16LE(2, 2)
+  fmt.writeUInt16LE(channels, 2)
   fmt.writeUInt32LE(48000, 4)
-  fmt.writeUInt32LE(192000, 8)
-  fmt.writeUInt16LE(4, 12)
+  fmt.writeUInt32LE(byteRate, 8)
+  fmt.writeUInt16LE(channels * 2, 12)
   fmt.writeUInt16LE(16, 14)
   const bext = Buffer.alloc(602)
-  bext.write('Détonation synthétique', 0, 'utf8')
+  bext.write(description ?? '', 0, 'utf8')
   bext.write('Studio exemple', 256)
   bext.writeBigUInt64LE(9007199254740993n, 338)
   const chunks = Buffer.concat([
-    chunk('fmt ', fmt), chunk('bext', bext), chunk('data', Buffer.alloc(192000)),
-    chunk('iXML', Buffer.from(xml))
+    chunk('fmt ', fmt),
+    ...(description === null ? [] : [chunk('bext', bext)]),
+    chunk('data', Buffer.alloc(byteRate)),
+    chunk('iXML', Buffer.from(xml)),
+    ...extraChunks
   ])
   const header = Buffer.from('RIFF\0\0\0\0WAVE')
   header.writeUInt32LE(chunks.length + 4, 4)
   return Buffer.concat([header, chunks])
 }
 
-const xml = '<BWFXML><PROJECT>Film A</PROJECT><SCENE>42</SCENE><TAKE>7</TAKE><TRACK_LIST><TRACK><NAME>Boom</NAME></TRACK></TRACK_LIST></BWFXML>'
+const xml =
+  '<BWFXML><PROJECT>Film A</PROJECT><SCENE>42</SCENE><TAKE>7</TAKE><TRACK_LIST><TRACK><NAME>Boom</NAME></TRACK></TRACK_LIST></BWFXML>'
+
+function info(library: string, source: string, encoding: BufferEncoding = 'utf8'): Buffer {
+  return chunk(
+    'LIST',
+    Buffer.concat([
+      Buffer.from('INFO'),
+      chunk('IPRD', Buffer.from(library + '\0', encoding)),
+      chunk('ISRC', Buffer.from(source + '\0', encoding))
+    ])
+  )
+}
+
+function sndm(library: string, category?: string): Buffer {
+  const tags = [['\u00a9alb', library], ...(category ? [['\u00a9gen', category]] : [])]
+  return chunk(
+    'SNDM',
+    Buffer.concat(
+      tags.map(([key, text]) => {
+        const value = Buffer.from(text)
+        const tag = Buffer.alloc(12)
+        tag.writeUInt32BE(12 + value.length, 0)
+        tag.write(key, 4, 'latin1')
+        tag.writeUInt16BE(value.length, 8)
+        return Buffer.concat([tag, value])
+      })
+    )
+  )
+}
+
+const libraryXml = (library: string, source: string): string =>
+  `<BWFXML><USER><LIBRARY>${library}</LIBRARY><SOURCE>${source}</SOURCE></USER></BWFXML>`
 let temp: string
 let root: string
 let storage: string
@@ -51,33 +133,140 @@ afterEach(async () => {
 })
 
 describe('local professional catalogs', () => {
-  it.skipIf(process.platform !== 'darwin')('recognizes a catalog when macOS rounds its creation time', async () => {
+  it('hides a library without deleting its catalog, indexed records, Popularity or audio', async () => {
+    const path = join(root, 'source.wav'),
+      bytes = wave('<BWFXML/>')
+    await writeFile(path, bytes)
     const catalog = await activateCatalog(storage, root)
+    await reindexFolder(catalog.db, root)
+    catalog.db.exec('UPDATE sounds SET popularity = 37')
+    const filename = catalog.filename
+    catalog.db.close()
+    hideCatalog(storage, root)
+    expect(listCatalogs(storage)).toEqual([])
+    const reopened = await activateCatalog(storage, root)
     try {
-      const [device, inode, birthTime] = catalog.source.identity.split(':')
-      expect(await catalogOnline({
-        ...catalog.source, identity: `${device}:${inode}:${BigInt(birthTime) + 71n}`
-      })).toBe(true)
-      expect(await catalogOnline({
-        ...catalog.source, identity: `${device}:${BigInt(inode) + 1n}:${birthTime}`
-      })).toBe(false)
+      expect(reopened.filename).toBe(filename)
+      expect(searchSounds(reopened.db, { query: '' })[0].popularity).toBe(37)
+      expect(await readFile(path)).toEqual(bytes)
     } finally {
-      catalog.db.close()
+      reopened.db.close()
     }
   })
 
+  it('deletes only the selected catalog database, retaining audio and every other library', async () => {
+    const path = join(root, 'source.wav'),
+      bytes = wave('<BWFXML/>')
+    await writeFile(path, bytes)
+    const otherRoot = join(temp, 'other-library')
+    await mkdir(otherRoot)
+    await writeFile(join(otherRoot, 'other.wav'), bytes)
+    const catalog = await activateCatalog(storage, root)
+    const other = await activateCatalog(storage, otherRoot)
+    await reindexFolder(catalog.db, root)
+    await reindexFolder(other.db, otherRoot)
+    catalog.db.exec('UPDATE sounds SET popularity = 37')
+    other.db.exec('UPDATE sounds SET popularity = 91')
+    const oldFilename = catalog.filename
+    catalog.db.close()
+    other.db.close()
+    await deleteCatalog(storage, root)
+    expect(
+      (await readdir(storage)).filter((name) => name.startsWith(oldFilename.split(/[/\\]/).pop()!))
+    ).toEqual([])
+    expect(listCatalogs(storage).map((entry) => entry.folder)).toEqual([otherRoot])
+    expect(await readFile(path)).toEqual(bytes)
+    const retained = await activateCatalog(storage, otherRoot)
+    try {
+      expect(searchSounds(retained.db, { query: '' })[0].popularity).toBe(91)
+    } finally {
+      retained.db.close()
+    }
+    const rebuilt = await activateCatalog(storage, root)
+    try {
+      expect(rebuilt.filename).not.toBe(oldFilename)
+      expect(searchSounds(rebuilt.db, { query: '' })).toEqual([])
+      await reindexFolder(rebuilt.db, root)
+      expect(searchSounds(rebuilt.db, { query: '' })[0].popularity).toBe(0)
+    } finally {
+      rebuilt.db.close()
+    }
+  })
+
+  it('rejects an unknown library path rather than deleting anything from the media folder', async () => {
+    const path = join(root, 'source.wav'),
+      bytes = wave('<BWFXML/>')
+    await writeFile(path, bytes)
+    const catalog = await activateCatalog(storage, root)
+    const filename = catalog.filename
+    catalog.db.close()
+    const before = await readFile(filename)
+    await expect(deleteCatalog(storage, join(root, '..', 'unregistered'))).rejects.toThrow(
+      'not found'
+    )
+    expect((await readFile(filename)).equals(before)).toBe(true)
+    expect(await readFile(path)).toEqual(bytes)
+  })
+
+  it('refuses a non-file SQLite sidecar before removing the catalog', async () => {
+    const catalog = await activateCatalog(storage, root)
+    const filename = catalog.filename
+    catalog.db.close()
+    await mkdir(filename + '-wal')
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await expect(deleteCatalog(storage, root)).rejects.toThrow()
+      expect((await readFile(filename)).subarray(0, 16).toString()).toBe('SQLite format 3\0')
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
+  it.skipIf(process.platform !== 'darwin')(
+    'recognizes a catalog when macOS rounds its creation time',
+    async () => {
+      const catalog = await activateCatalog(storage, root)
+      try {
+        const [device, inode, birthTime] = catalog.source.identity.split(':')
+        expect(
+          await catalogOnline({
+            ...catalog.source,
+            identity: `${device}:${inode}:${BigInt(birthTime) + 71n}`
+          })
+        ).toBe(true)
+        expect(
+          await catalogOnline({
+            ...catalog.source,
+            identity: `${device}:${BigInt(inode) + 1n}:${birthTime}`
+          })
+        ).toBe(false)
+      } finally {
+        catalog.db.close()
+      }
+    }
+  )
+
   it('reads bounded BWF and iXML metadata, validates UCS, and combines search filters', async () => {
     const file = join(root, 'WOODHndl_fixture.bwf')
-    const bytes = wave(xml)
+    const bytes = wave(xml.replace('<PROJECT>', '<CATID>WOODHndl</CATID><PROJECT>'))
     await writeFile(file, bytes)
     const catalog = await activateCatalog(storage, root)
     try {
       const scan = await reindexFolder(catalog.db, root)
       expect(scan).toMatchObject({ complete: true, fileCount: 1 })
-      const params = { query: 'détonation boom', catId: 'woodhndl', project: 'film a', scene: '42', sampleRate: 48000, channels: 2 }
+      const params = {
+        query: 'détonation boom',
+        catId: 'woodhndl',
+        project: 'film a',
+        scene: '42',
+        sampleRate: 48000,
+        channels: 2
+      }
       expect(countMatchingSounds(catalog.db, params)).toBe(1)
       expect(searchSounds(catalog.db, params)[0]).toMatchObject({
-        channels: 2, duration: 1, metadata: {
+        channels: 2,
+        duration: 1,
+        metadata: {
           bwf: { description: 'Détonation synthétique', timeReference: '9007199254740993' },
           ixml: { project: 'Film A', tracks: ['Boom'] },
           ucs: { catId: 'WOODHndl', category: 'WOOD', subcategory: 'HANDLE' }
@@ -92,6 +281,453 @@ describe('local professional catalogs', () => {
     }
   })
 
+  it('filters Poly files by at least three channels, with matching counts and pagination', async () => {
+    for (const channels of [1, 2, 3, 6, 8, 12]) {
+      await writeFile(join(root, `tone-${channels}.wav`), wave(xml, undefined, [], channels))
+    }
+    await writeFile(join(root, 'unknown.wav'), Buffer.alloc(44))
+    const catalog = await activateCatalog(storage, root)
+    try {
+      expect(await reindexFolder(catalog.db, root)).toMatchObject({ complete: true, fileCount: 7 })
+      const params = { query: '', minChannels: 3, sortBy: 'filename' as const }
+      const rows = searchSounds(catalog.db, params)
+      expect(rows.map((row) => row.channels).sort((left, right) => left! - right!)).toEqual([
+        3, 6, 8, 12
+      ])
+      expect(countMatchingSounds(catalog.db, params)).toBe(4)
+      const pages = [0, 2].flatMap((offset) =>
+        searchSounds(catalog.db, { ...params, offset, limit: 2 })
+      )
+      expect(pages.map((row) => row.id)).toEqual(rows.map((row) => row.id))
+      expect(countMatchingSounds(catalog.db, { ...params, query: 'tone 6' })).toBe(1)
+      expect(
+        searchSounds(catalog.db, { query: '', channels: 1 }).map((row) => row.channels)
+      ).toEqual([1])
+      expect(
+        searchSounds(catalog.db, { query: '', channels: 2 }).map((row) => row.channels)
+      ).toEqual([2])
+      expect(countMatchingSounds(catalog.db, { query: '' })).toBe(7)
+    } finally {
+      catalog.db.close()
+    }
+  })
+
+  it('searches and sorts stored BWF descriptions with stable pages and empty descriptions last', async () => {
+    const fixtures = [
+      { filename: 'zulu.wav', description: 'Alpha wind' },
+      { filename: 'alpha.wav', description: 'zebra wind' },
+      { filename: 'beta.wav', description: 'alpha wind' },
+      { filename: 'blank.wav', description: '' },
+      { filename: 'plain.wav', description: null }
+    ]
+    for (const fixture of fixtures) {
+      await writeFile(join(root, fixture.filename), wave(xml, fixture.description))
+    }
+    const catalog = await activateCatalog(storage, root)
+    try {
+      expect(await reindexFolder(catalog.db, root)).toMatchObject({ complete: true, fileCount: 5 })
+      const params = { query: '', sortBy: 'description' as const }
+      const ascending = searchSounds(catalog.db, { ...params, sortDir: 'asc' })
+      expect(ascending.map((row) => row.filename)).toEqual([
+        'beta.wav',
+        'zulu.wav',
+        'alpha.wav',
+        'blank.wav',
+        'plain.wav'
+      ])
+      expect(ascending.map((row) => row.metadata?.bwf?.description)).toEqual([
+        'alpha wind',
+        'Alpha wind',
+        'zebra wind',
+        '',
+        undefined
+      ])
+      expect(
+        searchSounds(catalog.db, { ...params, sortDir: 'desc' }).map((row) => row.filename)
+      ).toEqual(['alpha.wav', 'beta.wav', 'zulu.wav', 'blank.wav', 'plain.wav'])
+      expect(countMatchingSounds(catalog.db, { query: 'wind' })).toBe(3)
+      const paged = [0, 2, 4].flatMap((offset) =>
+        searchSounds(catalog.db, { ...params, limit: 2, offset })
+      )
+      expect(paged.map((row) => row.id)).toEqual(ascending.map((row) => row.id))
+      await rename(root, join(temp, 'disconnected-media'))
+      expect(await catalogView(catalog)).toMatchObject({ online: false })
+      expect(
+        searchSounds(catalog.db, { ...params, query: 'wind' }).map((row) => row.filename)
+      ).toEqual(['beta.wav', 'zulu.wav', 'alpha.wav'])
+    } finally {
+      catalog.db.close()
+    }
+  })
+
+  it.each([
+    {
+      name: 'iXML USER',
+      xml: libraryXml('Aurora Bank', 'Disc 001'),
+      chunks: [],
+      library: 'Aurora Bank',
+      source: 'Disc 001'
+    },
+    {
+      name: 'iXML ASWG',
+      xml: '<BWFXML><ASWG><library>Aurora Bank</library><sourceId>unrelated ID</sourceId></ASWG></BWFXML>',
+      chunks: [],
+      library: 'Aurora Bank',
+      source: undefined
+    },
+    {
+      name: 'UTF-16 iXML',
+      xml: Buffer.concat([
+        Buffer.from([0xff, 0xfe]),
+        Buffer.from(libraryXml('Forêt Bank', 'Disc 002'), 'utf16le')
+      ]),
+      chunks: [],
+      library: 'Forêt Bank',
+      source: 'Disc 002'
+    },
+    {
+      name: 'RIFF INFO',
+      xml: '<BWFXML/>',
+      chunks: [info('Aurora Bank', 'Disc 003')],
+      library: 'Aurora Bank',
+      source: 'Disc 003'
+    },
+    {
+      name: 'Latin-1 INFO',
+      xml: '<BWFXML/>',
+      chunks: [info('Forêt Bank', 'Disque été', 'latin1')],
+      library: 'Forêt Bank',
+      source: 'Disque été'
+    },
+    {
+      name: 'legacy Soundminer',
+      xml: '<BWFXML/>',
+      chunks: [sndm('Soundminer Bank'), info('Product title', 'Disc 004')],
+      library: 'Soundminer Bank',
+      source: 'Disc 004'
+    },
+    {
+      name: 'explicit iXML precedence',
+      xml: libraryXml('Explicit Bank', 'Explicit Disc'),
+      chunks: [info('Product title', 'Legacy Disc'), sndm('Legacy Bank')],
+      library: 'Explicit Bank',
+      source: 'Explicit Disc'
+    },
+    {
+      name: 'empty iXML fallback',
+      xml: libraryXml('  ', ''),
+      chunks: [info('INFO Bank', 'INFO Disc')],
+      library: 'INFO Bank',
+      source: 'INFO Disc'
+    },
+    {
+      name: 'unrelated production fields',
+      xml: '<BWFXML><PROJECT>Film</PROJECT><TAPE>Roll</TAPE><USER><SOURCEID>ID</SOURCEID></USER></BWFXML>',
+      chunks: [],
+      library: undefined,
+      source: undefined
+    },
+    {
+      name: 'malformed INFO bounds',
+      xml: '<BWFXML/>',
+      chunks: [
+        chunk('LIST', Buffer.concat([Buffer.from('INFOIPRD'), Buffer.from([255, 255, 255, 255])]))
+      ],
+      library: undefined,
+      source: undefined
+    },
+    {
+      name: 'malformed Soundminer bounds',
+      xml: '<BWFXML/>',
+      chunks: [chunk('SNDM', Buffer.alloc(12)), info('Safe Bank', 'Safe Disc')],
+      library: 'Safe Bank',
+      source: 'Safe Disc'
+    },
+    {
+      name: 'oversized INFO ignored',
+      xml: '<BWFXML/>',
+      chunks: [chunk('LIST', Buffer.concat([Buffer.from('INFO'), Buffer.alloc(256 * 1024)]))],
+      library: undefined,
+      source: undefined
+    }
+  ])('indexes Library and Source from $name', async (fixture) => {
+    const file = join(root, 'sound.bwf')
+    const bytes = wave(fixture.xml, undefined, fixture.chunks)
+    await writeFile(file, bytes)
+    const catalog = await activateCatalog(storage, root)
+    try {
+      expect(await reindexFolder(catalog.db, root)).toMatchObject({
+        complete: true,
+        fileCount: 1,
+        errors: 0
+      })
+      const [row] = searchSounds(catalog.db, { query: '' })
+      expect(row.metadata?.library).toBe(fixture.library)
+      expect(row.metadata?.source).toBe(fixture.source)
+      expect(row).toMatchObject({ duration: 1, channels: 2, sample_rate: 48000 })
+      expect((await readFile(file)).equals(bytes)).toBe(true)
+    } finally {
+      catalog.db.close()
+    }
+  })
+
+  it.each([
+    {
+      name: 'iXML USER fields',
+      xml: '<BWFXML><USER><CATEGORY>User Category</CATEGORY><SUBCATEGORY>User Leaf</SUBCATEGORY></USER></BWFXML>',
+      chunks: [],
+      category: 'User Category',
+      subcategory: 'User Leaf'
+    },
+    {
+      name: 'iXML ASWG fields',
+      xml: '<BWFXML><ASWG><category>ASWG Category</category><subCategory>ASWG Leaf</subCategory></ASWG></BWFXML>',
+      chunks: [],
+      category: 'ASWG Category',
+      subcategory: 'ASWG Leaf'
+    },
+    {
+      name: 'RIFF INFO genre',
+      xml: '<BWFXML/>',
+      chunks: [
+        chunk(
+          'LIST',
+          Buffer.concat([
+            Buffer.from('INFO'),
+            chunk('IGNR', Buffer.from('Catégorie cinéma\0', 'latin1'))
+          ])
+        )
+      ],
+      category: 'Catégorie cinéma',
+      subcategory: null
+    },
+    {
+      name: 'legacy Soundminer category',
+      xml: '<BWFXML/>',
+      chunks: [sndm('Test Bank', 'Soundminer Category')],
+      category: 'Soundminer Category',
+      subcategory: null
+    },
+    {
+      name: 'embedded USER CatID',
+      xml: '<BWFXML><USER><CATID>WOODHndl</CATID></USER></BWFXML>',
+      chunks: [],
+      category: 'WOOD',
+      subcategory: 'HANDLE'
+    },
+    {
+      name: 'embedded ASWG CatID',
+      xml: '<BWFXML><ASWG><catId>AIRBlow</catId></ASWG></BWFXML>',
+      chunks: [],
+      category: 'AIR',
+      subcategory: 'BLOW'
+    },
+    {
+      name: 'explicit category precedence without mixing subcategories',
+      xml: '<BWFXML><USER><CATEGORY>User Category</CATEGORY></USER><ASWG><category>Other Category</category><subCategory>Other Leaf</subCategory><catId>WOODHndl</catId></ASWG></BWFXML>',
+      chunks: [
+        sndm('Test Bank', 'Legacy Category'),
+        chunk(
+          'LIST',
+          Buffer.concat([Buffer.from('INFO'), chunk('IGNR', Buffer.from('Legacy Genre\0'))])
+        )
+      ],
+      category: 'User Category',
+      subcategory: null
+    },
+    {
+      name: 'missing category metadata',
+      xml: '<BWFXML><PROJECT>Unrelated project</PROJECT></BWFXML>',
+      chunks: [],
+      category: 'Uncategorized',
+      subcategory: null
+    },
+    {
+      name: 'unknown embedded CatID',
+      xml: '<BWFXML><CATID>UNKNOWN-ID</CATID></BWFXML>',
+      chunks: [],
+      category: 'Uncategorized',
+      subcategory: null
+    }
+  ])('indexes Category from $name instead of guessing from the path', async (fixture) => {
+    const file = join(root, 'WOODHndl_door_shotgun_explosion_kick.bwf')
+    const bytes = wave(fixture.xml, undefined, fixture.chunks)
+    await writeFile(file, bytes)
+    const catalog = await activateCatalog(storage, root)
+    try {
+      expect(await reindexFolder(catalog.db, root)).toMatchObject({
+        complete: true,
+        fileCount: 1,
+        errors: 0
+      })
+      const [row] = searchSounds(catalog.db, { query: '' })
+      expect(row).toMatchObject({
+        category: fixture.category,
+        subcategory: fixture.subcategory,
+        category_manual: false,
+        matched_terms: []
+      })
+      expect(countMatchingSounds(catalog.db, { query: '', category: fixture.category })).toBe(1)
+      expect(getCategoryFacets(catalog.db)).toEqual([
+        expect.objectContaining({ category: fixture.category, count: 1 })
+      ])
+      if (fixture.category === 'Uncategorized') {
+        expect(row.metadata?.category).toBeUndefined()
+        expect(row.metadata?.ucs).toBeUndefined()
+      } else {
+        expect(row.metadata?.category).toBe(fixture.category)
+      }
+      expect((await readFile(file)).equals(bytes)).toBe(true)
+    } finally {
+      catalog.db.close()
+    }
+  })
+
+  it('replaces legacy category guesses with embedded categories on an unchanged file', async () => {
+    const file = join(root, 'door_explosion.bwf')
+    const bytes = wave(
+      '<BWFXML><USER><CATEGORY>Embedded Category</CATEGORY><SUBCATEGORY>Embedded Leaf</SUBCATEGORY></USER></BWFXML>'
+    )
+    await writeFile(file, bytes)
+    const catalog = await activateCatalog(storage, root)
+    let db = catalog.db
+    try {
+      await reindexFolder(db, root)
+      const [before] = searchSounds(db, { query: '' })
+      db.prepare(
+        `UPDATE sounds SET category = 'Legacyguess', subcategory = 'Guessedleaf',
+        confidence = 0.9, matched_terms = '["door"]', catalog_version = 5,
+        metadata_json = json_remove(metadata_json, '$.category', '$.subcategory'), metadata_text = '' WHERE path = ?`
+      ).run(file)
+      db.close()
+      db = openDatabase(root, catalog.filename)
+      expect(searchSounds(db, { query: '' })[0].category).toBe('Uncategorized')
+      expect(searchSounds(db, { query: 'Legacyguess' })).toHaveLength(0)
+      await reindexFolder(db, root)
+      expect(
+        searchSounds(db, { query: 'Embedded', category: 'Embedded Category' })[0]
+      ).toMatchObject({
+        id: before.id,
+        category: 'Embedded Category',
+        subcategory: 'Embedded Leaf',
+        category_manual: false
+      })
+      expect(getCategoryFacets(db)[0].category).toBe('Embedded Category')
+      expect((await readFile(file)).equals(bytes)).toBe(true)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('restores embedded categories when manual overrides are cleared', async () => {
+    await writeFile(
+      join(root, 'with-category.wav'),
+      wave(
+        '<BWFXML><USER><CATEGORY>File Category</CATEGORY><SUBCATEGORY>File Leaf</SUBCATEGORY></USER></BWFXML>'
+      )
+    )
+    await writeFile(join(root, 'without-category.wav'), wave('<BWFXML/>'))
+    const catalog = await activateCatalog(storage, root)
+    try {
+      await reindexFolder(catalog.db, root)
+      const rows = searchSounds(catalog.db, { query: '', sortBy: 'filename' })
+      for (const row of rows) setCategory(catalog.db, row.path, 'Local Override', 'Local Leaf')
+      clearCategory(catalog.db, rows[0].path)
+      clearCategories(catalog.db, [rows[1].path])
+      expect(searchSounds(catalog.db, { query: '', sortBy: 'filename' })).toMatchObject([
+        { category: 'File Category', subcategory: 'File Leaf', category_manual: false },
+        { category: 'Uncategorized', subcategory: null, category_manual: false }
+      ])
+      expect(searchSounds(catalog.db, { query: 'Override' })).toHaveLength(0)
+      await reindexFolder(catalog.db, root)
+      expect(searchSounds(catalog.db, { query: '', category: 'File Category' })).toHaveLength(1)
+    } finally {
+      catalog.db.close()
+    }
+  })
+
+  it('searches and sorts Library and Source with stable pages, including offline catalogs', async () => {
+    const fixtures = [
+      { filename: 'zulu.wav', library: 'Alpha bankonly', source: 'Beta sourceonly' },
+      { filename: 'alpha.wav', library: 'Zebra bankonly', source: 'Alpha sourceonly' },
+      { filename: 'beta.wav', library: 'alpha bankonly', source: 'Zebra sourceonly' },
+      { filename: 'blank.wav', library: '', source: '' },
+      { filename: 'plain.wav', library: '', source: '' }
+    ]
+    for (const fixture of fixtures) {
+      await writeFile(
+        join(root, fixture.filename),
+        wave(libraryXml(fixture.library, fixture.source))
+      )
+    }
+    const catalog = await activateCatalog(storage, root)
+    try {
+      expect(await reindexFolder(catalog.db, root)).toMatchObject({ complete: true, fileCount: 5 })
+      expect(countMatchingSounds(catalog.db, { query: 'bankonly sourceonly' })).toBe(3)
+      const orders = {
+        library: {
+          asc: ['beta.wav', 'zulu.wav', 'alpha.wav'],
+          desc: ['alpha.wav', 'beta.wav', 'zulu.wav']
+        },
+        source: {
+          asc: ['alpha.wav', 'zulu.wav', 'beta.wav'],
+          desc: ['beta.wav', 'zulu.wav', 'alpha.wav']
+        }
+      }
+      for (const sortBy of ['library', 'source'] as const) {
+        for (const sortDir of ['asc', 'desc'] as const) {
+          const params = { query: '', sortBy, sortDir }
+          const rows = searchSounds(catalog.db, params)
+          expect(rows.map((row) => row.filename)).toEqual([
+            ...orders[sortBy][sortDir],
+            'blank.wav',
+            'plain.wav'
+          ])
+          const pages = [0, 2, 4].flatMap((offset) =>
+            searchSounds(catalog.db, { ...params, limit: 2, offset })
+          )
+          expect(pages.map((row) => row.id)).toEqual(rows.map((row) => row.id))
+        }
+      }
+      await rename(root, join(temp, 'disconnected-media'))
+      expect(await catalogView(catalog)).toMatchObject({ online: false })
+      expect(
+        searchSounds(catalog.db, { query: 'sourceonly', sortBy: 'library' }).map(
+          (row) => row.filename
+        )
+      ).toEqual(orders.library.asc)
+    } finally {
+      catalog.db.close()
+    }
+  })
+
+  it('refreshes Library and Source in an unchanged legacy catalog without losing identity', async () => {
+    const file = join(root, 'legacy.bwf')
+    const bytes = wave(libraryXml('AuroraBank', 'QuarryDisc'))
+    await writeFile(file, bytes)
+    const catalog = await activateCatalog(storage, root)
+    try {
+      await reindexFolder(catalog.db, root)
+      const [before] = searchSounds(catalog.db, { query: '' })
+      // Simulate metadata stored before Library and Source were read by the indexer.
+      catalog.db
+        .prepare(
+          `UPDATE sounds SET metadata_json = json_remove(metadata_json, '$.library', '$.source'),
+        metadata_text = '', catalog_version = 3 WHERE path = ?`
+        )
+        .run(file)
+      expect(searchSounds(catalog.db, { query: 'AuroraBank QuarryDisc' })).toHaveLength(0)
+      expect(await reindexFolder(catalog.db, root)).toMatchObject({ complete: true, fileCount: 1 })
+      expect(searchSounds(catalog.db, { query: 'AuroraBank QuarryDisc' })[0]).toMatchObject({
+        id: before.id,
+        metadata: { library: 'AuroraBank', source: 'QuarryDisc' }
+      })
+      expect((await readFile(file)).equals(bytes)).toBe(true)
+    } finally {
+      catalog.db.close()
+    }
+  })
+
   it('preserves identity and edits across incomplete scans, disappearance, and remapping', async () => {
     const subtree = join(root, 'subtree')
     const file = join(subtree, 'sound.wav')
@@ -100,21 +736,38 @@ describe('local professional catalogs', () => {
     const catalog = await activateCatalog(storage, root)
     const { db } = catalog
     try {
-      const scan = () => reindexFolder(db, catalog.source.folder, undefined, true, catalog.source.identity)
+      const scan = () =>
+        reindexFolder(db, catalog.source.folder, undefined, catalog.source.identity)
       await scan()
-      setFavorite(db, file, true)
+      setCategory(db, file, 'Manual Category', 'Manual Leaf')
       const [before] = searchSounds(db, { query: '' })
-      await chmod(subtree, 0)
+      const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+      // Inject one unreadable directory consistently on macOS and Windows.
+      vi.mocked(opendir).mockImplementation(async (path) => {
+        if (String(path) === subtree)
+          throw Object.assign(new Error('Permission denied'), { code: 'EACCES' })
+        return actualFs.opendir(path)
+      })
       try {
         expect(await scan()).toMatchObject({ complete: false, errors: 1 })
-        expect(searchSounds(db, { query: '' })[0]).toMatchObject({ id: before.id, favorite: true, missing: false })
+        expect(searchSounds(db, { query: '' })[0]).toMatchObject({
+          id: before.id,
+          category: 'Manual Category',
+          category_manual: true,
+          missing: false
+        })
       } finally {
-        await chmod(subtree, 0o700)
+        vi.mocked(opendir).mockImplementation(actualFs.opendir)
       }
       await unlink(file)
       expect(await scan()).toMatchObject({ complete: true, fileCount: 0 })
       expect(searchSounds(db, { query: '', availableOnly: true })).toEqual([])
-      expect(searchSounds(db, { query: '' })[0]).toMatchObject({ id: before.id, favorite: true, missing: true })
+      expect(searchSounds(db, { query: '' })[0]).toMatchObject({
+        id: before.id,
+        category: 'Manual Category',
+        category_manual: true,
+        missing: true
+      })
       await writeFile(file, wave(xml))
       await scan()
       const moved = join(temp, 'renamed-media')
@@ -129,7 +782,11 @@ describe('local professional catalogs', () => {
       await reconnectCatalog(storage, catalog, moved)
       await scan()
       expect(searchSounds(db, { query: '' })[0]).toMatchObject({
-        id: before.id, favorite: true, missing: false, path: join(moved, 'subtree', 'sound.wav')
+        id: before.id,
+        category: 'Manual Category',
+        category_manual: true,
+        missing: false,
+        path: join(moved, 'subtree', 'sound.wav')
       })
       expect(listCatalogs(storage)[0].folder).toBe(moved)
     } finally {
@@ -140,7 +797,10 @@ describe('local professional catalogs', () => {
   it('keeps separate catalogs and ignores XML declarations for entities', async () => {
     const another = join(temp, 'another')
     await mkdir(another)
-    await writeFile(join(root, 'NOTaCatID_test.wav'), wave('<!DOCTYPE BWFXML [<!ENTITY e "bad">]><BWFXML><PROJECT>&e;</PROJECT></BWFXML>'))
+    await writeFile(
+      join(root, 'NOTaCatID_test.wav'),
+      wave('<!DOCTYPE BWFXML [<!ENTITY e "bad">]><BWFXML><PROJECT>&e;</PROJECT></BWFXML>')
+    )
     const a = await activateCatalog(storage, root)
     const b = await activateCatalog(storage, another)
     try {

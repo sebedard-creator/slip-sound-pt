@@ -15,12 +15,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
 import { isAbsolute, join } from 'path'
-import { DEFAULT_PROCESSING, LIMITS, type ProcessingSettings } from '../../shared/processing'
+import { MIN_VARISPEED, MAX_VARISPEED } from '../../shared/varispeed'
 
 export interface McpSoundRow {
   id: number
   path: string
   filename: string
+  popularity: number
   duration: number | null
   channels: number | null
   sample_rate: number | null
@@ -29,18 +30,16 @@ export interface McpSoundRow {
   subcategory: string | null
   confidence: number
   matched_terms: string[]
-  favorite: boolean
 }
 
 export interface McpSearchParams {
   query: string
-  maxDuration?: number
   channels?: number
+  minChannels?: number
   category?: string
   subcategory?: string
   folder?: string
-  favoriteOnly?: boolean
-  sortBy?: 'favorite' | 'filename' | 'category' | 'duration' | 'channels' | 'sample_rate' | 'filesize'
+  sortBy?: 'filename' | 'description' | 'library' | 'source' | 'category' | 'duration' | 'popularity' | 'channels' | 'sample_rate' | 'filesize'
   sortDir?: 'asc' | 'desc'
   limit?: number
   offset?: number
@@ -60,33 +59,9 @@ export interface McpExportParams {
   oggQuality?: number
   start?: number
   end?: number
-  processing?: ProcessingSettings
+  varispeed?: number
+  sumToMono?: boolean
 }
-
-// Same fields as the in-app Process panel; anything omitted stays neutral.
-const processingSchema = z
-  .object({
-    reverse: z.boolean().optional(),
-    speed: z.number().min(LIMITS.speed.min).max(LIMITS.speed.max).optional().describe('1 = unchanged'),
-    speedMode: z
-      .enum(['varispeed', 'stretch'])
-      .optional()
-      .describe('varispeed: pitch follows speed (tape); stretch: keep pitch'),
-    pitch: z.number().min(LIMITS.pitch.min).max(LIMITS.pitch.max).optional().describe('Semitones, duration kept'),
-    mono: z.boolean().optional().describe('Average all channels into one'),
-    fadeIn: z.number().min(0).max(LIMITS.fade.max).optional().describe('Seconds'),
-    fadeOut: z.number().min(0).max(LIMITS.fade.max).optional().describe('Seconds'),
-    fadeCurve: z.enum(['linear', 'exp', 'log', 'scurve']).optional(),
-    gainMode: z.enum(['gain', 'peak', 'lufs']).optional().describe('gain: plain dB; peak/lufs: normalize'),
-    gainDb: z.number().min(LIMITS.gainDb.min).max(LIMITS.gainDb.max).optional(),
-    peakDb: z.number().min(LIMITS.peakDb.min).max(LIMITS.peakDb.max).optional().describe('Peak target, dBFS'),
-    lufs: z.number().min(LIMITS.lufs.min).max(LIMITS.lufs.max).optional().describe('Integrated loudness target'),
-    truePeakDb: z.number().min(LIMITS.truePeakDb.min).max(LIMITS.truePeakDb.max).optional().describe('dBTP ceiling')
-  })
-  .optional()
-  .describe(
-    'Optional non-destructive processing applied after trimming, in order: reverse, mono, speed, pitch, fades, gain/normalize'
-  )
 
 export interface McpDeps {
   getLibrary: () => { folder: string; count: number } | null
@@ -96,9 +71,6 @@ export interface McpDeps {
   countMatching: (params: McpSearchParams) => number
   getSound: (path: string) => McpSoundRow | null
   getCategoryFacets: () => { category: string; subcategory: string | null; count: number }[]
-  toggleFavorite: (path: string) => boolean
-  setCategory: (path: string, category: string, subcategory: string | null) => void
-  clearCategory: (path: string) => void
   revealInFolder: (path: string) => void
   exportSound: (params: McpExportParams) => Promise<string>
   reindex: () => Promise<{ fileCount: number; durationMs: number }>
@@ -121,13 +93,13 @@ function buildMcpServer(deps: McpDeps): McpServer {
       title: 'Search for sound files',
       description:
         'Searches the currently open SlipSound library for audio files. This is the primary way to find ' +
-        'sound files — pass `query` to match against filenames (prefix match per word, e.g. "expl" ' +
-        'matches "explosion_01.wav"), and/or narrow by category, subcategory, channel count, max ' +
-        'duration, or favorite status. Leave `query` empty to just filter/browse. Returns each match\'s ' +
-        'absolute path, filename, duration, channels, sample rate, filesize, category, confidence, and ' +
-        'favorite flag — use the path with get_sound, export_sound, toggle_favorite, set_category, etc.',
+        'sound files — pass `query` to match indexed Description, Category, Library, Source, filenames and folders (per-word prefix, e.g. "expl" ' +
+        'matches "explosion_01.wav"), and/or narrow by category, subcategory or channel count. ' +
+        'Leave `query` empty to just filter/browse. Returns each match\'s absolute path, filename, ' +
+        'duration, channels, sample rate, filesize, category and confidence — use the path with ' +
+        'get_sound or export_sound.',
       inputSchema: {
-        query: z.string().default('').describe('Filename search text (per-word prefix match), empty for no filter'),
+        query: z.string().default('').describe('Indexed metadata and filename search text (per-word prefix match), empty for no filter'),
         category: z.string().optional().describe('Exact category name, e.g. "Weapons"'),
         subcategory: z.string().optional().describe('Exact subcategory name, e.g. "Firearms"'),
         folder: z
@@ -137,10 +109,9 @@ function buildMcpServer(deps: McpDeps): McpServer {
             'Only sounds inside this folder (and its subfolders). Absolute, or relative to the library root, e.g. "Foley/Cloth"'
           ),
         channels: z.number().int().optional().describe('1 for mono, 2 for stereo'),
-        maxDuration: z.number().optional().describe('Only sounds shorter than this many seconds'),
-        favoriteOnly: z.boolean().optional(),
+        minChannels: z.number().int().min(1).optional().describe('Minimum channel count; use 3 for polyphonic files'),
         sortBy: z
-          .enum(['favorite', 'filename', 'category', 'duration', 'channels', 'sample_rate', 'filesize'])
+          .enum(['filename', 'description', 'library', 'source', 'category', 'duration', 'popularity', 'channels', 'sample_rate', 'filesize'])
           .optional(),
         sortDir: z.enum(['asc', 'desc']).optional(),
         limit: z.number().int().min(1).max(200).default(50),
@@ -174,10 +145,10 @@ function buildMcpServer(deps: McpDeps): McpServer {
     {
       title: 'Page through uncategorized sounds',
       description:
-        'Returns sounds still stuck at "Uncategorized" (the auto-classifier found no matching keyword ' +
-        'in their filename), one page at a time — built for an agent to work through a library and tag ' +
-        'the leftovers with set_category. Stable pagination: sorted by filename, so the same page number ' +
-        'returns the same slice across calls even as you categorize earlier ones. Use `totalPages` in the ' +
+        'Returns sounds with no indexed file category or manual category assignment, ' +
+        'one page at a time for inspection. ' +
+        'Stable pagination: sorted by filename, so the same page number ' +
+        'returns the same slice across calls while the catalog is unchanged. Use `totalPages` in the ' +
         'response to know when to stop.',
       inputSchema: {
         page: z.number().int().min(1).default(1).describe('1-based page number'),
@@ -216,7 +187,7 @@ function buildMcpServer(deps: McpDeps): McpServer {
       title: 'Open a sound library folder',
       description:
         'Opens (or switches to) a SlipSound library at the given absolute folder path. Creates a new ' +
-        'index and auto-classifies every audio file if this folder has never been opened before ' +
+        'index and reads embedded file metadata if this folder has never been opened before ' +
         '(can take a while on large folders). Also updates the desktop app\'s UI if it is open.',
       inputSchema: {
         folderPath: z.string().describe('Absolute path to the folder containing audio files')
@@ -289,57 +260,6 @@ function buildMcpServer(deps: McpDeps): McpServer {
   )
 
   server.registerTool(
-    'toggle_favorite',
-    {
-      title: 'Toggle favorite on a sound',
-      description: 'Flips the favorite flag on the sound at the given absolute path. Returns the new favorite state.',
-      inputSchema: {
-        path: z.string().describe('Absolute file path of the sound, as returned by search_sounds')
-      }
-    },
-    async ({ path }) => {
-      const next = deps.toggleFavorite(path)
-      return { content: [{ type: 'text', text: JSON.stringify({ path, favorite: next }) }] }
-    }
-  )
-
-  server.registerTool(
-    'set_category',
-    {
-      title: 'Set a sound\'s category',
-      description:
-        'Manually assigns a category (and optional subcategory) to a sound. This marks it so a future ' +
-        'reindex will not overwrite the choice with the auto-classifier\'s guess.',
-      inputSchema: {
-        path: z.string().describe('Absolute file path of the sound'),
-        category: z.string().min(1).describe('Category name, e.g. "Weapons"'),
-        subcategory: z.string().optional().describe('Optional subcategory, e.g. "Firearms"')
-      }
-    },
-    async ({ path, category, subcategory }) => {
-      deps.setCategory(path, category, subcategory ?? null)
-      return { content: [{ type: 'text', text: JSON.stringify({ path, category, subcategory: subcategory ?? null }) }] }
-    }
-  )
-
-  server.registerTool(
-    'clear_category',
-    {
-      title: 'Clear a sound\'s category',
-      description:
-        'Reverts a sound to "Uncategorized" and clears its manual-category flag, so the next reindex is ' +
-        'free to auto-classify it again from its filename.',
-      inputSchema: {
-        path: z.string().describe('Absolute file path of the sound')
-      }
-    },
-    async ({ path }) => {
-      deps.clearCategory(path)
-      return { content: [{ type: 'text', text: JSON.stringify({ path, category: 'Uncategorized' }) }] }
-    }
-  )
-
-  server.registerTool(
     'reveal_in_folder',
     {
       title: 'Reveal a sound in the OS file manager',
@@ -364,17 +284,18 @@ function buildMcpServer(deps: McpDeps): McpServer {
         'mono, fades, gain or peak/LUFS normalize). Overwrites destPath if it already exists.',
       inputSchema: {
         sourcePath: z.string().describe('Absolute path of the sound to export'),
-        destPath: z.string().describe('Absolute destination file path, including extension'),
+        destPath: z.string().describe('Absolute destination filepath; its folder is used and the filename is generated from Description, Category, Library and Source'),
         format: z.enum(['wav', 'ogg']).describe('Output container/codec'),
         sampleRate: z.number().int().min(1000).max(192000).default(44100),
         bitDepth: z.enum(['16', '24', '32']).optional().describe('WAV only: PCM bit depth'),
         oggQuality: z.number().min(0).max(10).optional().describe('OGG only: VBR quality, 0-10'),
         start: z.number().optional().describe('Trim start in seconds, omit for start of file'),
         end: z.number().optional().describe('Trim end in seconds, omit for end of file'),
-        processing: processingSchema
+        varispeed: z.number().min(MIN_VARISPEED).max(MAX_VARISPEED).optional().describe('Speed ratio: 0.01 to 2, default 1. Pitch follows speed; applied after trimming.'),
+        sumToMono: z.boolean().optional().describe('Average all source channels with 1/N gain into one mono output channel.')
       }
     },
-    async ({ sourcePath, destPath, format, sampleRate, bitDepth, oggQuality, start, end, processing }) => {
+    async ({ sourcePath, destPath, format, sampleRate, bitDepth, oggQuality, start, end, varispeed, sumToMono }) => {
       try {
         const result = await deps.exportSound({
           sourcePath,
@@ -385,7 +306,8 @@ function buildMcpServer(deps: McpDeps): McpServer {
           oggQuality,
           start,
           end,
-          processing: processing ? { ...DEFAULT_PROCESSING, ...processing, enabled: true } : undefined
+          varispeed,
+          sumToMono
         })
         return { content: [{ type: 'text', text: JSON.stringify({ destPath: result }) }] }
       } catch (err) {

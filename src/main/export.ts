@@ -1,22 +1,70 @@
-import { spawn } from 'child_process'
-import { existsSync, statSync } from 'fs'
+import { audioInputs, audioMapping, splitAudioSource, type SplitAudioSource } from './audioSource'
+import { execFile, spawn } from 'child_process'
+import { promisify } from 'util'
+import { existsSync } from 'fs'
 import { join } from 'path'
+import { copyFile, link, mkdtemp, open, rm } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mediaFilename, type MediaNameFields } from '../shared/mediaNaming'
+import { readMediaNameFields } from './mediaNaming'
 import ffmpegPath from 'ffmpeg-static'
-import { readAudioMeta } from './audioMeta'
-import {
-  type GainDecision,
-  type LoudnessMeasurement,
-  type ProcessingSettings,
-  buildPreGainFilters,
-  canonicalPreGain,
-  decideGain,
-  isIdentity,
-  normalizeSettings,
-  parseEbur128
-} from '../shared/processing'
+import { parseAudioHeader, readAudioMeta } from './audioMeta'
+import { monoFilters, validateSumToMono } from '../shared/mono'
+import { validateVarispeed, varispeedFilters, varispeedSuffix } from '../shared/varispeed'
 
 export type ExportFormat = 'wav' | 'ogg'
 export type BitDepth = 16 | 24 | 32
+
+// User-visible exports share one naming and publication policy; cache/internal paths still use exportRegion directly.
+export async function exportNamedAudio(
+  params: Omit<ExportParams, 'destPath'>,
+  destination: string,
+  inherited?: MediaNameFields
+): Promise<string> {
+  const fields = await readMediaNameFields(params.sourcePath, inherited)
+  const effects =
+    varispeedSuffix(validateVarispeed(params.varispeed)) +
+    (validateSumToMono(params.sumToMono) ? '__mono' : '')
+  const stage = await mkdtemp(join(destination, '.slip-export-'))
+  const output = join(stage, `audio.${params.format}`)
+  try {
+    await exportRegion({ ...params, destPath: output })
+    const file = await open(output, 'r+')
+    try {
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const name = mediaFilename(
+        fields,
+        randomUUID().replaceAll('-', '').slice(0, 12),
+        params.format,
+        effects
+      )
+      const path = join(destination, name)
+      try {
+        await link(output, path)
+        return path
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'EEXIST') continue
+        if (!['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EINVAL'].includes(code ?? '')) throw error
+        try {
+          await copyFile(output, path, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+          return path
+        } catch (copyError) {
+          if ((copyError as NodeJS.ErrnoException).code === 'EEXIST') continue
+          throw copyError
+        }
+      }
+    }
+    throw new Error('Could not reserve a unique export filename')
+  } finally {
+    await rm(stage, { recursive: true, force: true })
+  }
+}
 
 export interface ExportParams {
   sourcePath: string
@@ -27,13 +75,8 @@ export interface ExportParams {
   oggQuality?: number // 0-10 (libvorbis VBR scale), default 5
   start?: number
   end?: number
-  // Non-destructive processing chain; omitted or identity = plain trim/convert.
-  processing?: ProcessingSettings
-}
-
-export interface ExportResult {
-  measurement: LoudnessMeasurement | null
-  gain: GainDecision | null
+  varispeed?: number
+  sumToMono?: boolean
 }
 
 const WAV_CODECS: Record<BitDepth, string> = {
@@ -53,16 +96,29 @@ function trimArgs(start?: number, end?: number): string[] {
 // output timestamps, which speed changes would otherwise shift.
 function trimFilter(start?: number, end?: number): string[] {
   if (start === undefined && end === undefined) return []
-  const bounds = [start !== undefined ? `start=${start.toFixed(6)}` : '', end !== undefined ? `end=${end.toFixed(6)}` : '']
+  const bounds = [
+    start !== undefined ? `start=${start.toFixed(6)}` : '',
+    end !== undefined ? `end=${end.toFixed(6)}` : ''
+  ]
   return [`atrim=${bounds.filter(Boolean).join(':')}`, 'asetpts=PTS-STARTPTS']
 }
 
-function buildArgs(params: ExportParams, filters: string[]): string[] {
-  const { sourcePath, destPath, format, sampleRate, bitDepth = 16, oggQuality = 5, start, end } = params
-  const args = ['-y', '-i', sourcePath]
+function buildArgs(params: ExportParams, filters: string[], source?: SplitAudioSource): string[] {
+  const {
+    sourcePath,
+    destPath,
+    format,
+    sampleRate,
+    bitDepth = 16,
+    oggQuality = 5,
+    start,
+    end
+  } = params
+  const args = ['-y', '-nostdin', ...audioInputs(sourcePath, source), '-vn']
 
-  if (filters.length > 0) args.push('-af', [...trimFilter(start, end), ...filters].join(','))
-  else args.push(...trimArgs(start, end))
+  if (filters.length > 0 || source)
+    args.push(...audioMapping(source, [...trimFilter(start, end), ...filters]))
+  else args.push(...audioMapping(), ...trimArgs(start, end))
 
   args.push('-ar', String(sampleRate))
 
@@ -85,7 +141,6 @@ export function getFfmpegPath(): string | null {
   return ffmpegPath.replace('app.asar', 'app.asar.unpacked')
 }
 
-// Runs ffmpeg and resolves with stdout + stderr (filters such as ebur128 report on stderr).
 function runFfmpeg(args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const bin = getFfmpegPath()
@@ -110,141 +165,57 @@ function runFfmpeg(args: string[]): Promise<string> {
   })
 }
 
-export interface FfmpegCapabilities {
-  rubberband: boolean
-  ebur128: boolean
-}
-
-let capabilities: Promise<FfmpegCapabilities> | null = null
-
-// Probed once: the bundled ffmpeg builds differ per platform.
-export function getCapabilities(): Promise<FfmpegCapabilities> {
-  if (!capabilities) {
-    capabilities = runFfmpeg(['-hide_banner', '-filters'])
-      .then((out) => ({
-        rubberband: /\srubberband\s/.test(out),
-        ebur128: /\sebur128\s/.test(out)
-      }))
-      .catch(() => ({ rubberband: false, ebur128: false }))
+export async function exportRegion(params: ExportParams): Promise<void> {
+  const rate = validateVarispeed(params.varispeed)
+  const mono = validateSumToMono(params.sumToMono)
+  const filters: string[] = []
+  if (mono || rate !== 1) {
+    const info = await sourceAudioMeta(params.sourcePath)
+    if (mono) filters.push(...monoFilters(info.channels))
+    filters.push(...varispeedFilters(rate, info.sampleRate, params.sampleRate))
   }
-  return capabilities
+  await runFfmpeg(buildArgs(params, filters, await splitAudioSource(params.sourcePath)))
 }
 
-interface ResolvedChain {
-  filters: string[]
-  measurement: LoudnessMeasurement | null
-  gain: GainDecision | null
+// The fast header reader does not cover every supported container (e.g. AIFF).
+// Ask the same decoder used for export when the header cannot supply a rate.
+export async function sourceAudioMeta(
+  path: string
+): Promise<{ sampleRate: number; channels: number }> {
+  const split = await splitAudioSource(path)
+  if (split) return { sampleRate: split.sampleRate, channels: split.channels }
+  const cached = readAudioMeta(path)
+  if (cached.sampleRate && cached.channels)
+    return { sampleRate: cached.sampleRate, channels: cached.channels }
+  const bin = getFfmpegPath()
+  if (!bin) throw new Error('ffmpeg binary not found')
+  const { stdout } = await promisify(execFile)(
+    bin,
+    [
+      '-hide_banner',
+      '-nostdin',
+      '-v',
+      'error',
+      '-i',
+      path,
+      '-map',
+      '0:a:0',
+      '-t',
+      '0',
+      '-c:a',
+      'pcm_s24le',
+      '-f',
+      'wav',
+      'pipe:1'
+    ],
+    { encoding: 'buffer', maxBuffer: 256 * 1024 }
+  )
+  const info = parseAudioHeader('probe.wav', stdout, stdout.length)
+  if (!info.sampleRate || !info.channels)
+    throw new Error('Unknown source sample rate or channel count')
+  return { sampleRate: info.sampleRate, channels: info.channels }
 }
 
-type ProcessingInput = Pick<ExportParams, 'sourcePath' | 'start' | 'end' | 'processing'>
-
-const measurements = new Map<string, LoudnessMeasurement>()
-
-function measurementKey(params: ProcessingInput, settings: ProcessingSettings): string {
-  let stamp = ''
-  try {
-    const st = statSync(params.sourcePath)
-    stamp = `${st.mtimeMs}:${st.size}`
-  } catch {
-    // missing file: let ffmpeg report it
-  }
-  return [params.sourcePath, stamp, params.start ?? '', params.end ?? '', canonicalPreGain(settings)].join('|')
-}
-
-// Measures integrated loudness and peaks of the source after the pre-gain chain.
-export async function measureLoudness(
-  params: ProcessingInput
-): Promise<LoudnessMeasurement> {
-  const settings = normalizeSettings({ ...(params.processing ?? {}), enabled: true })
-  const key = measurementKey(params, settings)
-  const cached = measurements.get(key)
-  if (cached) return cached
-  const pre = await preGainFilters(params, settings)
-  const stderr = await runFfmpeg([
-    '-hide_banner',
-    '-nostats',
-    '-i',
-    params.sourcePath,
-    '-af',
-    [...trimFilter(params.start, params.end), ...pre, 'ebur128=peak=sample+true'].join(','),
-    '-f',
-    'null',
-    '-'
-  ])
-  const m = parseEbur128(stderr)
-  measurements.set(key, m)
-  return m
-}
-
-async function preGainFilters(params: ProcessingInput, settings: ProcessingSettings): Promise<string[]> {
-  const meta = readAudioMeta(params.sourcePath)
-  const caps = await getCapabilities()
-  const start = params.start ?? 0
-  const end = params.end ?? meta.duration ?? NaN
-  return buildPreGainFilters(settings, {
-    inputDuration: end - start,
-    sampleRate: meta.sampleRate,
-    channels: meta.channels,
-    hasRubberband: caps.rubberband
-  })
-}
-
-export async function resolveChain(params: ProcessingInput): Promise<ResolvedChain> {
-  const settings = params.processing
-  if (!settings || isIdentity(settings)) return { filters: [], measurement: null, gain: null }
-  const filters = await preGainFilters(params, settings)
-  let measurement: LoudnessMeasurement | null = null
-  if (normalizeSettings(settings).gainMode !== 'gain') measurement = await measureLoudness(params)
-  const gain = decideGain(settings, measurement)
-  if (gain.gainDb !== 0) filters.push(`volume=${gain.gainDb}dB`)
-  return { filters, measurement, gain }
-}
-
-export async function exportRegion(params: ExportParams): Promise<ExportResult> {
-  const chain = await resolveChain(params)
-  await runFfmpeg(buildArgs(params, chain.filters))
-  return { measurement: chain.measurement, gain: chain.gain }
-}
-
-export type NamingMode = 'original' | 'numeric' | 'alpha'
-
-// Base-26 alphabetic sequence: a, b, ..., z, aa, ab, ..., az, ba, ...
-function toAlpha(index: number): string {
-  let n = index
-  let result = ''
-  do {
-    result = String.fromCharCode(97 + (n % 26)) + result
-    n = Math.floor(n / 26) - 1
-  } while (n >= 0)
-  return result
-}
-
-export function generateExportFilename(
-  originalStem: string,
-  index: number,
-  total: number,
-  mode: NamingMode,
-  baseName: string
-): string {
-  if (mode === 'original') return originalStem
-
-  if (mode === 'numeric') {
-    const width = total > 99 ? String(total).length : 2
-    return `${baseName}_${String(index + 1).padStart(width, '0')}`
-  }
-
-  return `${baseName}_${toAlpha(index)}`
-}
-
-// Turns a user-supplied name into a safe filename stem: no path separators,
-// no characters Windows rejects, no leading dots. Returns null if nothing usable is left.
-export function sanitizeStem(name: string | undefined): string | null {
-  if (!name) return null
-  const cleaned = name
-    // eslint-disable-next-line no-control-regex -- control chars are invalid in filenames
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-    .trim()
-    .replace(/^\.+/, '')
-    .replace(/[. ]+$/, '')
-  return cleaned.length > 0 ? cleaned.slice(0, 200) : null
+export async function sourceSampleRate(path: string): Promise<number> {
+  return (await sourceAudioMeta(path)).sampleRate
 }

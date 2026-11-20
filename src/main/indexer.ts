@@ -4,12 +4,11 @@ import { basename, extname, join } from 'node:path'
 import type { BigIntStats } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ScanResult } from '../shared/catalog'
-import { insertSounds, relativeFolder, type InsertableSound } from './db'
-import { classifySound } from './classifier'
-import { readCatalogMedia } from './mediaMetadata'
+import { insertSounds, reconcileSplitSources, relativeFolder, type InsertableSound } from './db'
+import { audioSourceVersion, splitAudioSource, type SplitAudioSource } from './audioSource'
+import { CATALOG_METADATA_VERSION, readCatalogMedia } from './mediaMetadata'
 
 const AUDIO_EXTS = new Set(['.wav', '.bwf', '.mp3', '.ogg', '.flac', '.aiff', '.aif', '.m4a'])
-const METADATA_VERSION = 1
 const BATCH_SIZE = 250
 
 export async function sourceIdentity(root: string): Promise<{ key: string; device: bigint }> {
@@ -36,12 +35,11 @@ export async function reindexFolder(
   db: DatabaseSync,
   root: string,
   onProgress?: (done: number, total: number) => void,
-  autoCategorizationEnabled = true,
   expectedIdentity?: string
 ): Promise<ScanResult> {
   const start = Date.now()
   const token = randomUUID()
-  const version = METADATA_VERSION * 2 + Number(autoCategorizationEnabled)
+  const version = CATALOG_METADATA_VERSION
   const identify = async (): Promise<boolean> => {
     try {
       return sameSourceIdentity((await sourceIdentity(root)).key, identity.key)
@@ -65,6 +63,7 @@ export async function reindexFolder(
   const changed: InsertableSound[] = []
   let errors = 0
   let fileCount = 0
+  const groups = new Map<string, SplitAudioSource>()
 
   const flush = async (): Promise<boolean> => {
     if (!(await identify())) return false
@@ -116,6 +115,10 @@ export async function reindexFolder(
         continue
       }
       const key = fileKey(info)
+      if (/\.L\.(wav|bwf)$/i.test(path)) {
+        const group = await splitAudioSource(path)
+        if (group) groups.set(group.primary, group)
+      }
       const previous = old.get(path)
       if (previous?.file_key === key && previous.catalog_version === version) {
         unchanged.push(path)
@@ -126,14 +129,23 @@ export async function reindexFolder(
           errors++
           continue
         }
-        const classification = autoCategorizationEnabled ? classifySound(path) : undefined
         changed.push({
-          path, filename: basename(path), duration: audio.duration, channels: audio.channels,
-          sample_rate: audio.sampleRate, filesize: Number(info.size),
-          category: classification?.category ?? 'Uncategorized',
-          subcategory: classification?.subcategory ?? null, confidence: classification?.confidence ?? 0,
-          matched_terms: classification?.matchedTerms ?? [], folder: relativeFolder(root, path),
-          metadata, mtime: Number(info.mtimeMs), fileKey: key, scanToken: token, catalogVersion: version
+          path,
+          filename: basename(path),
+          duration: audio.duration,
+          channels: audio.channels,
+          sample_rate: audio.sampleRate,
+          filesize: Number(info.size),
+          category: metadata.category ?? 'Uncategorized',
+          subcategory: metadata.subcategory ?? null,
+          confidence: metadata.category ? 1 : 0,
+          matched_terms: [],
+          folder: relativeFolder(root, path),
+          metadata,
+          mtime: Number(info.mtimeMs),
+          fileKey: key,
+          scanToken: token,
+          catalogVersion: version
         })
       }
       fileCount++
@@ -147,8 +159,19 @@ export async function reindexFolder(
 
   if (!(await flush())) errors++
   if (!errors) {
+    for (const group of groups.values()) {
+      try {
+        if ((await audioSourceVersion(group.primary)) !== group.version) errors++
+      } catch {
+        errors++
+      }
+    }
+  }
+  if (!errors) {
+    reconcileSplitSources(db, [...groups.values()])
     // Only a complete walk may mark an absent file. Keep the record and user edits.
     db.prepare('UPDATE sounds SET missing = 1 WHERE missing = 0 AND scan_token IS NOT ?').run(token)
+    db.exec("INSERT INTO sounds_fts(sounds_fts) VALUES ('optimize'); PRAGMA optimize")
   }
   return { fileCount, durationMs: Date.now() - start, complete: errors === 0, errors }
 }

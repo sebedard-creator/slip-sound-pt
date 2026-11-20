@@ -20,6 +20,8 @@ asarUnpack:
 extraResources:
   - from: ptsl-local/spot.cjs
     to: pro-tools-spot.cjs
+  - from: ptsl-local/media-identity.cjs
+    to: media-identity.cjs
   - from: src/renderer/src/assets/fonts/OFL.txt
     to: licenses/fonts-OFL.txt
 

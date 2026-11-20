@@ -18,6 +18,12 @@ export interface ScanResult {
 }
 
 export interface MediaMetadata {
+  splitChannels?: number
+  channelLayout?: string[]
+  library?: string
+  source?: string
+  category?: string
+  subcategory?: string
   bwf?: {
     description: string
     originator: string

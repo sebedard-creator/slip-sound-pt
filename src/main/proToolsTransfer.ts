@@ -1,18 +1,75 @@
+import {
+  audioGraph,
+  audioInputs,
+  audioMapping,
+  readSourceIdentity,
+  assertSourceIdentity,
+  splitAudioSource
+} from './audioSource'
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { mkdtemp, open, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, extname, isAbsolute, join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream, createWriteStream } from 'node:fs'
+import {
+  link,
+  lstat,
+  mkdtemp,
+  open,
+  realpath,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import {
-  SESSION_BIT_DEPTHS, SESSION_SAMPLE_RATES,
-  type ProToolsTransfer, type ProToolsTransferRequest
+  assertMediaIdentity,
+  assertImportedWaveIdentity,
+  readMediaIdentity
+} from '../../ptsl-local/media-identity.cjs'
+import {
+  SESSION_BIT_DEPTHS,
+  SESSION_SAMPLE_RATES,
+  type ProToolsTransfer,
+  type ProToolsTransferRequest
 } from '../shared/proTools'
-import { getFfmpegPath, resolveChain, sanitizeStem } from './export'
-import { normalizeSettings, type ProcessingSettings } from '../shared/processing'
+import { getFfmpegPath } from './export'
+import { mediaFilename } from '../shared/mediaNaming'
+import { readMediaNameFields } from './mediaNaming'
+import { monoFilters, validateSumToMono } from '../shared/mono'
+import {
+  validateVarispeed,
+  varispeedFilters,
+  varispeedSampleRate,
+  varispeedSuffix
+} from '../shared/varispeed'
+import type { ProToolsWork } from './proToolsOperation'
+import { renderProToolsAudio } from './proToolsRender'
 
 const run = promisify(execFile)
 const codecs = { 16: 'pcm_s16le', 24: 'pcm_s24le', 32: 'pcm_f32le' } as const
 const ffmpegOptions = { encoding: 'buffer', maxBuffer: 256 * 1024 } as const
+// Keep only verified fingerprints/paths, never audio buffers or trusted disk manifests.
+const preparedMedia = new Map<string, Pick<ProToolsTransfer, 'files' | 'outputFrames'>>()
+const preparations = new Map<string, Promise<ProToolsTransfer>>()
+
+function identityWork(
+  work: ProToolsWork,
+  message: string,
+  phase: 'source' | 'verify' | 'publish' = 'verify'
+) {
+  return {
+    signal: work.signal,
+    onProgress: (completed: number, total: number) =>
+      work.report?.({ phase, message, completed, total, unit: 'bytes' })
+  }
+}
+
+function channelSuffix(channels: number, index: number): string {
+  return channels === 2 ? (index === 0 ? '.L' : '.R') : `_CH${String(index + 1).padStart(2, '0')}`
+}
 
 interface WaveFormat {
   channels: number
@@ -23,7 +80,9 @@ interface WaveFormat {
   format: number
 }
 
-function waveHeader(buffer: Buffer): WaveFormat & { dataOffset?: number; dataBytes?: number; timeReference?: bigint } {
+function waveHeader(
+  buffer: Buffer
+): WaveFormat & { dataOffset?: number; dataBytes?: number; timeReference?: bigint } {
   const riff = buffer.toString('ascii', 0, 4)
   if ((riff !== 'RIFF' && riff !== 'RF64') || buffer.toString('ascii', 8, 12) !== 'WAVE') {
     throw new Error('FFmpeg did not produce a WAV header')
@@ -36,8 +95,12 @@ function waveHeader(buffer: Buffer): WaveFormat & { dataOffset?: number; dataByt
     const bytes = buffer.readUInt32LE(pos + 4)
     const body = pos + 8
     if (id === 'data' && format) {
-      return { ...format, timeReference, dataOffset: body,
-        dataBytes: riff === 'RF64' && bytes === 0xffffffff ? rf64Data : bytes }
+      return {
+        ...format,
+        timeReference,
+        dataOffset: body,
+        dataBytes: riff === 'RF64' && bytes === 0xffffffff ? rf64Data : bytes
+      }
     }
     if (body + bytes > buffer.length) break
     if (id === 'ds64' && bytes >= 28) rf64Data = Number(buffer.readBigUInt64LE(body + 8))
@@ -47,37 +110,61 @@ function waveHeader(buffer: Buffer): WaveFormat & { dataOffset?: number; dataByt
       const extensible = tag === 0xfffe && bytes >= 40
       const channels = buffer.readUInt16LE(body + 2)
       format = {
-        channels, sampleRate: buffer.readUInt32LE(body + 4), blockAlign: buffer.readUInt16LE(body + 12),
-        bitDepth: buffer.readUInt16LE(body + 14), format: extensible ? buffer.readUInt16LE(body + 24) : tag,
-        channelMask: extensible ? buffer.readUInt32LE(body + 20) : channels === 1 ? 4 : channels === 2 ? 3 : 0
+        channels,
+        sampleRate: buffer.readUInt32LE(body + 4),
+        blockAlign: buffer.readUInt16LE(body + 12),
+        bitDepth: buffer.readUInt16LE(body + 14),
+        format: extensible ? buffer.readUInt16LE(body + 24) : tag,
+        channelMask: extensible
+          ? buffer.readUInt32LE(body + 20)
+          : channels === 1
+            ? 4
+            : channels === 2
+              ? 3
+              : 0
       }
     }
-    pos = body + bytes + bytes % 2
+    pos = body + bytes + (bytes % 2)
   }
   if (!format) throw new Error('Missing WAV audio format')
   return format
 }
 
 async function verifyOutput(
-  path: string, profile: ProToolsTransferRequest['profile'], channels: number, timeReference?: number
+  path: string,
+  profile: ProToolsTransferRequest['profile'],
+  channels: number,
+  timeReference?: number,
+  sync = true
 ): Promise<{ frames: number; mask: number; size: number }> {
-  const file = await open(path, 'r')
+  // These generated outputs need a writable handle for fsync on Windows.
+  const file = await open(path, sync ? 'r+' : 'r')
   try {
     const size = (await file.stat()).size
     const bytes = Buffer.alloc(Math.min(16384, size))
     const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
     const wave = waveHeader(bytes.subarray(0, bytesRead))
     const { dataOffset, dataBytes, blockAlign } = wave
-    if (!dataOffset || !dataBytes || !blockAlign || dataOffset + dataBytes > size || dataBytes % blockAlign ||
-        wave.sampleRate !== profile.sampleRate || wave.bitDepth !== profile.bitDepth ||
-        wave.channels !== channels || blockAlign !== channels * profile.bitDepth / 8 ||
-        wave.format !== (profile.bitDepth === 32 ? 3 : 1)) {
-      throw new Error('The rendered WAV did not match the session profile or contained no complete audio frames')
+    if (
+      !dataOffset ||
+      !dataBytes ||
+      !blockAlign ||
+      dataOffset + dataBytes > size ||
+      dataBytes % blockAlign ||
+      wave.sampleRate !== profile.sampleRate ||
+      wave.bitDepth !== profile.bitDepth ||
+      wave.channels !== channels ||
+      blockAlign !== (channels * profile.bitDepth) / 8 ||
+      wave.format !== (profile.bitDepth === 32 ? 3 : 1)
+    ) {
+      throw new Error(
+        'The rendered WAV did not match the session profile or contained no complete audio frames'
+      )
     }
     if (timeReference !== undefined && wave.timeReference !== BigInt(timeReference)) {
       throw new Error('The rendered BWF timestamp did not match the requested placement')
     }
-    await file.sync()
+    if (sync) await file.sync()
     return { frames: dataBytes / blockAlign, mask: wave.channelMask, size }
   } finally {
     await file.close()
@@ -88,120 +175,530 @@ export function validateProToolsTransfer(request: ProToolsTransferRequest): void
   if (!request || typeof request.sourcePath !== 'string' || !isAbsolute(request.sourcePath)) {
     throw new Error('Choose a catalog audio file')
   }
+  if (request.preserveHandles !== undefined && typeof request.preserveHandles !== 'boolean') {
+    throw new Error('Choose whether to preserve the source handles.')
+  }
+  validateSumToMono(request.sumToMono)
+  validateVarispeed(request.varispeed)
   const { profile, region, spot } = request
-  if (!profile || !SESSION_SAMPLE_RATES.some(rate => rate === profile.sampleRate) ||
-      !SESSION_BIT_DEPTHS.includes(profile.bitDepth) ||
-      (profile.channels !== 'interleaved' && profile.channels !== 'split-mono')) {
+  if (
+    !profile ||
+    !SESSION_SAMPLE_RATES.some((rate) => rate === profile.sampleRate) ||
+    !SESSION_BIT_DEPTHS.includes(profile.bitDepth) ||
+    (profile.channels !== 'interleaved' && profile.channels !== 'split-mono')
+  ) {
     throw new Error('Choose a supported Pro Tools session audio profile')
   }
-  if (region !== null && (!region || !Number.isFinite(region.start) || !Number.isFinite(region.end) ||
-      region.start < 0 || region.end <= region.start)) {
+  if (
+    region !== null &&
+    (!region ||
+      !Number.isFinite(region.start) ||
+      !Number.isFinite(region.end) ||
+      region.start < 0 ||
+      region.end <= region.start)
+  ) {
     throw new Error('The region needs an end after its nonnegative start')
   }
-  if (spot !== undefined && (!spot || !Number.isSafeInteger(spot.timeReference) || spot.timeReference < 0 ||
-      spot.timeReference >= 86400 * profile.sampleRate || typeof spot.track !== 'string' ||
-      spot.track.length > 120)) {
+  if (
+    spot !== undefined &&
+    (!spot ||
+      !Number.isSafeInteger(spot.timeReference) ||
+      spot.timeReference < 0 ||
+      spot.timeReference >= 86400 * profile.sampleRate ||
+      typeof spot.track !== 'string' ||
+      spot.track.length > 120)
+  ) {
     throw new Error('Use an integer BWF reference within one day at the selected sample rate')
   }
 }
 
-export async function prepareProToolsTransfer(
-  request: ProToolsTransferRequest, destination: string, processing?: ProcessingSettings
+// Fresh preparation already verified and published these exact outputs; checking layout does not reread them.
+export function validateTransferTarget(transfer: ProToolsTransfer, targetChannels: number): void {
+  if (
+    !transfer.files.length ||
+    transfer.files.some((file) => file.channels !== targetChannels) ||
+    (transfer.files.length > 1 && targetChannels !== 1)
+  ) {
+    throw new Error('The WAV channel layout does not match the selected Pro Tools track.')
+  }
+}
+
+async function verifySessionMedia(
+  file: ProToolsTransfer['files'][number],
+  transfer: ProToolsTransfer,
+  work: ProToolsWork,
+  sync: boolean
+): Promise<void> {
+  if (!(await lstat(file.path)).isFile()) throw new Error('Session media is not a regular file.')
+  const verified = await verifyOutput(
+    file.path,
+    transfer.profile,
+    file.channels,
+    transfer.spot?.timeReference,
+    sync
+  )
+  const mask = verified.mask || (file.channels < 3 ? (file.channels === 1 ? 4 : 3) : 0)
+  if (verified.frames !== transfer.outputFrames || mask !== file.channelMask)
+    throw new Error('The published session WAV is incomplete or has a different channel layout.')
+  const identity = await (sync ? assertMediaIdentity : assertImportedWaveIdentity)(
+    file.path,
+    file,
+    identityWork(work, 'Checking session media identity…', 'publish')
+  )
+  file.bytes = identity.bytes
+  file.sha256 = identity.sha256
+}
+
+async function publishSessionMedia(
+  staged: string,
+  file: ProToolsTransfer['files'][number],
+  transfer: ProToolsTransfer,
+  work: ProToolsWork,
+  published: string[]
+): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    work.signal?.throwIfAborted()
+    let created = false
+    const message = 'Saving session media…'
+    work.report?.({ phase: 'publish', message, completed: 0, total: file.bytes, unit: 'bytes' })
+    try {
+      try {
+        // Exclusive, same-volume hard links avoid copying large full-length WAVs.
+        await link(staged, file.path)
+        published.push(file.path)
+        created = true
+      } catch (error) {
+        if (
+          !['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EINVAL'].includes(
+            (error as NodeJS.ErrnoException).code ?? ''
+          )
+        )
+          throw error
+        const output = createWriteStream(file.path, { flags: 'wx' })
+        output.once('open', () => {
+          published.push(file.path)
+          created = true
+        })
+        const input = createReadStream(staged)
+        let completed = 0
+        input.on('data', (chunk) => {
+          completed += chunk.length
+          work.report?.({ phase: 'publish', message, completed, total: file.bytes, unit: 'bytes' })
+        })
+        await pipeline(input, output, { signal: work.signal })
+      }
+    } catch (error) {
+      if (created || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+    try {
+      await verifySessionMedia(file, transfer, work, created)
+      return
+    } catch (error) {
+      if (created || work.signal?.aborted) throw error
+      // An occupied but different/unverifiable file is never overwritten or referenced.
+      const name = basename(file.path).replace(
+        /_[a-f0-9]{12}(?=(?:\.[LR]|_CH\d{2})?\.wav$)/i,
+        '_' + randomUUID().replaceAll('-', '').slice(0, 12)
+      )
+      file.path = join(dirname(file.path), name)
+    }
+  }
+  throw new Error('Could not reserve a verified session media filename.')
+}
+
+async function publishTransfer(
+  stage: string,
+  transfer: ProToolsTransfer,
+  metadata: Record<string, unknown>,
+  work: ProToolsWork,
+  reuse: boolean
 ): Promise<ProToolsTransfer> {
+  const stagedFiles = reuse ? [] : transfer.files.map((file) => join(stage, basename(file.path)))
+  const published: string[] = []
+  try {
+    for (const [index, file] of transfer.files.entries()) {
+      work.signal?.throwIfAborted()
+      if (reuse) {
+        work.report?.({
+          phase: 'publish',
+          message: `Checking reusable session media ${index + 1}/${transfer.files.length}…`
+        })
+        try {
+          await verifySessionMedia(file, transfer, work, false)
+        } catch (cause) {
+          if (work.signal?.aborted) throw cause
+          throw Object.assign(
+            new Error('Previously prepared media could not be verified.', { cause }),
+            { code: 'CACHED_MEDIA_UNVERIFIED' }
+          )
+        }
+      } else await publishSessionMedia(stagedFiles[index], file, transfer, work, published)
+    }
+    await writeFile(
+      join(stage, 'transfer.json'),
+      JSON.stringify(
+        {
+          schema: 2,
+          ...metadata,
+          ...transfer,
+          folder: undefined,
+          files: transfer.files.map((file) => ({
+            ...file,
+            path: relative(transfer.folder, file.path).split(sep).join('/')
+          })),
+          spot: transfer.spot && {
+            mode: 'manual-bwf',
+            unit: 'samples-since-midnight',
+            ...transfer.spot
+          }
+        },
+        null,
+        2
+      ) + '\n',
+      { flag: 'wx', flush: true }
+    )
+    work.signal?.throwIfAborted()
+    for (const staged of stagedFiles) await unlink(staged)
+    work.signal?.throwIfAborted()
+    // The manifest is the commit marker; Spot receives the files only after it is published.
+    await rename(stage, transfer.folder)
+    return transfer
+  } catch (error) {
+    const cleanup = await Promise.allSettled(published.map((path) => unlink(path)))
+    const failures = cleanup.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    )
+    if (failures.length)
+      throw new AggregateError(
+        [error, ...failures.map((result) => result.reason)],
+        'Session media publication failed; some uncommitted files could not be removed.'
+      )
+    throw error
+  }
+}
+
+async function prepareTransfer(
+  request: ProToolsTransferRequest,
+  destination: string,
+  expectedSourceIdentity?: ProToolsTransfer['sourceIdentity'],
+  work: ProToolsWork = {}
+): Promise<ProToolsTransfer> {
+  work.signal?.throwIfAborted()
   validateProToolsTransfer(request)
   const bin = getFfmpegPath()
   if (!bin) throw new Error('FFmpeg is unavailable')
   const { sourcePath, profile, region, spot } = request
   const source = await stat(sourcePath, { bigint: true })
   if (!source.isFile()) throw new Error('The source is not an audio file')
-  const input = ['-hide_banner', '-nostdin', '-v', 'error', '-xerror', '-guess_layout_max', '0', '-i', sourcePath]
+  const sourceIdentity = expectedSourceIdentity
+    ? await assertSourceIdentity(
+        sourcePath,
+        expectedSourceIdentity,
+        identityWork(work, 'Checking source identity…', 'source')
+      )
+    : await readSourceIdentity(
+        sourcePath,
+        identityWork(work, 'Checking source identity…', 'source')
+      )
+  const nameFields = await readMediaNameFields(sourcePath)
+  work.signal?.throwIfAborted()
+  const sourceGroup = await splitAudioSource(sourcePath)
+  const input = [
+    '-hide_banner',
+    '-nostdin',
+    '-v',
+    'error',
+    '-xerror',
+    ...audioInputs(sourcePath, sourceGroup)
+  ]
   // A zero-duration WAV lets the same decoder report the rate, channels and
   // layout used by the render without relying on cached catalog metadata.
-  const { stdout } = await run(bin, [...input, '-map', '0:a:0', '-t', '0', '-c:a', 'pcm_s24le',
-    '-f', 'wav', 'pipe:1'], ffmpegOptions)
+  work.report?.({ phase: 'verify', message: 'Reading the audio format…' })
+  const { stdout } = await run(
+    bin,
+    [...input, ...audioMapping(sourceGroup), '-t', '0', '-c:a', 'pcm_s24le', '-f', 'wav', 'pipe:1'],
+    { ...ffmpegOptions, signal: work.signal }
+  )
   const info = waveHeader(stdout)
-  if (!info.sampleRate || !info.channels || info.channels > 32) throw new Error('Unsupported input channel count or rate')
+  let originalWave: ReturnType<typeof waveHeader> | undefined
+  const inputFile = await open(sourcePath, 'r')
+  try {
+    const header = Buffer.alloc(16384)
+    const { bytesRead } = await inputFile.read(header, 0, header.length, 0)
+    try {
+      originalWave = waveHeader(header.subarray(0, bytesRead))
+    } catch {
+      /* Other formats use the decoder. */
+    }
+  } finally {
+    await inputFile.close()
+  }
+  if (!info.sampleRate || !info.channels || info.channels > 32)
+    throw new Error('Unsupported input channel count or rate')
+  if (request.expectedChannels !== undefined && request.expectedChannels !== info.channels)
+    throw new Error('The source channel layout changed. Reindex the library before sending it.')
   const startSample = Math.round((region?.start ?? 0) * info.sampleRate)
   const endSample = region ? Math.round(region.end * info.sampleRate) : null
-  if (!Number.isSafeInteger(startSample) ||
-      (endSample !== null && (!Number.isSafeInteger(endSample) || endSample <= startSample))) {
+  if (
+    !Number.isSafeInteger(startSample) ||
+    (endSample !== null && (!Number.isSafeInteger(endSample) || endSample <= startSample))
+  ) {
     throw new Error('The region must contain at least one source sample')
   }
 
   const filters: string[] = []
-  if (endSample !== null) filters.push(`atrim=start_sample=${startSample}:end_sample=${endSample}`)
+  if (endSample !== null && !request.preserveHandles)
+    filters.push(`atrim=start_sample=${startSample}:end_sample=${endSample}`)
   filters.push('asetpts=N/SR/TB')
-  const settings = processing ? normalizeSettings(processing) : undefined
-  const chain = await resolveChain({
-    sourcePath,
-    start: region ? startSample / info.sampleRate : undefined,
-    end: endSample === null ? undefined : endSample / info.sampleRate,
-    processing: settings
-  })
-  filters.push(...chain.filters)
-  if (profile.sampleRate !== info.sampleRate) filters.push(`aresample=${profile.sampleRate}`)
-  const split = profile.channels === 'split-mono' && info.channels > 1
-  const channels = split ? 1 : info.channels
+  const mono = validateSumToMono(request.sumToMono)
+  const outputChannels = mono ? 1 : info.channels
+  if (mono) filters.push(...monoFilters(info.channels))
+  const rate = validateVarispeed(request.varispeed)
+  filters.push(...varispeedFilters(rate, info.sampleRate, profile.sampleRate))
+  if (rate === 1 && profile.sampleRate !== info.sampleRate)
+    filters.push(`aresample=${profile.sampleRate}`)
+  const split = profile.channels === 'split-mono' && outputChannels > 1
+  const sourceFrames =
+    originalWave &&
+    [1, 3].includes(originalWave.format) &&
+    originalWave.blockAlign > 0 &&
+    originalWave.blockAlign === (originalWave.channels * originalWave.bitDepth) / 8 &&
+    originalWave.dataBytes !== undefined &&
+    originalWave.dataOffset !== undefined &&
+    originalWave.dataOffset + originalWave.dataBytes <= Number(source.size) &&
+    originalWave.dataBytes % originalWave.blockAlign === 0
+      ? originalWave.dataBytes / originalWave.blockAlign
+      : undefined
+  const copyAudio =
+    !sourceGroup &&
+    sourceFrames !== undefined &&
+    !split &&
+    !mono &&
+    rate === 1 &&
+    (endSample === null || request.preserveHandles) &&
+    originalWave?.sampleRate === profile.sampleRate &&
+    originalWave.channels === info.channels &&
+    originalWave.bitDepth === profile.bitDepth &&
+    originalWave.format === (profile.bitDepth === 32 ? 3 : 1)
+  const channels = split ? 1 : outputChannels
+  // Placement and editable region bounds do not change full-handle media bytes.
+  // Name the processed sound in canonical interleaved form: .wav and .L/.R (or
+  // _CHnn) share its UID, while each physical representation is cached separately.
+  const mediaKey = createHash('sha256')
+    .update(
+      JSON.stringify({
+        version: 'protools-media-v1',
+        sourceIdentity,
+        sampleRate: profile.sampleRate,
+        bitDepth: profile.bitDepth,
+        channels: outputChannels,
+        split: false,
+        mono,
+        playbackRate: varispeedSampleRate(rate, info.sampleRate),
+        trim: endSample !== null && !request.preserveHandles ? [startSample, endSample] : null,
+        timeReference: spot?.timeReference ?? null
+      })
+    )
+    .digest('hex')
+  const names = Array.from({ length: split ? outputChannels : 1 }, (_, index) =>
+    mediaFilename(
+      nameFields,
+      mediaKey.slice(0, 12),
+      'wav',
+      varispeedSuffix(rate) + (mono ? '__mono' : ''),
+      split ? channelSuffix(outputChannels, index) : ''
+    )
+  )
+  const cacheKey = JSON.stringify([await realpath(destination), mediaKey, split, names])
+  const cached = preparedMedia.get(cacheKey)
   const id = randomUUID()
-  const stem = Array.from(sanitizeStem(basename(sourcePath, extname(sourcePath))) ?? 'audio').slice(0, 48).join('')
-  const folder = join(destination, `${stem}-${id}`)
+  const folder = join(destination, `.slip-sound-${id}`)
   const stage = await mkdtemp(join(destination, '.slip-transfer-'))
   try {
-    const names = Array.from({ length: split ? info.channels : 1 }, (_, index) =>
-      `${stem}${chain.filters.length ? "__FX" : ""}${split ? `_CH${String(index + 1).padStart(2, '0')}` : ''}.wav`
-    )
-    const args = [...input, '-n']
-    if (split) {
-      const branches = names.map((_, index) => `[s${index}]`)
-      const maps = branches.map((branch, index) => `${branch}pan=mono|c0=c${index}[out${index}]`)
-      args.push('-filter_complex', `[0:a:0]${filters.join(',')},asplit=${info.channels}${branches.join('')};${maps.join(';')}`)
-    }
-    for (const [index, name] of names.entries()) {
-      args.push('-map', split ? `[out${index}]` : '0:a:0')
-      if (!split) args.push('-af', filters.join(','))
-      args.push('-map_metadata', '-1', '-map_chapters', '-1', '-c:a', codecs[profile.bitDepth], '-rf64', 'auto')
-      if (spot) args.push('-write_bext', '1', '-metadata', `time_reference=${spot.timeReference}`)
-      args.push(join(stage, name))
-    }
-    await run(bin, args, ffmpegOptions)
-    const unchanged = await stat(sourcePath, { bigint: true })
-    if (source.dev !== unchanged.dev || source.ino !== unchanged.ino || source.size !== unchanged.size ||
-        source.mtimeNs !== unchanged.mtimeNs) {
-      throw new Error('The source changed or was disconnected during preparation')
-    }
-
-    let outputFrames: number | undefined
-    const files: ProToolsTransfer['files'] = []
-    for (const name of names) {
-      const output = await verifyOutput(join(stage, name), profile, channels, spot?.timeReference)
-      if (outputFrames !== undefined && outputFrames !== output.frames) throw new Error('Split channels have unequal lengths')
-      const outputMask = output.mask || (channels < 3 ? (channels === 1 ? 4 : 3) : 0)
-      if (!split && info.channelMask && outputMask !== info.channelMask) {
-        throw new Error('The WAV encoder changed the source channel layout. Choose split mono.')
+    let outputFrames: number | undefined = cached?.outputFrames
+    const files: ProToolsTransfer['files'] = cached ? cached.files.map((file) => ({ ...file })) : []
+    if (!cached) {
+      const args = [...input, '-n']
+      const graph = audioGraph(sourceGroup)
+      if (split) {
+        const branches = names.map((_, index) => `[s${index}]`)
+        const maps = branches.map((branch, index) => `${branch}pan=mono|c0=c${index}[out${index}]`)
+        args.push(
+          '-filter_complex',
+          `${graph.prefix}${sourceGroup ? graph.input : '[0:a:0]'}${filters.join(',')},asplit=${info.channels}${branches.join('')};${maps.join(';')}`
+        )
       }
-      if (endSample !== null && (!chain.filters.length || (settings?.speed === 1 && settings.pitch === 0))) {
-        const expected = (endSample - startSample) * profile.sampleRate / info.sampleRate
-        if (Math.abs(output.frames - expected) > (profile.sampleRate === info.sampleRate ? 0 : 1)) {
-          throw new Error('The rendered region was shorter or longer than requested. Check the source bounds.')
+      if (!split && sourceGroup)
+        args.push('-filter_complex', graph.prefix + `${graph.input}${filters.join(',')}[whole]`)
+      for (const [index, name] of names.entries()) {
+        args.push('-map', split ? `[out${index}]` : sourceGroup ? '[whole]' : '0:a:0')
+        if (!split && !copyAudio && !sourceGroup) args.push('-af', filters.join(','))
+        args.push(
+          '-map_metadata',
+          '-1',
+          '-map_chapters',
+          '-1',
+          '-c:a',
+          copyAudio ? 'copy' : codecs[profile.bitDepth],
+          '-rf64',
+          'auto'
+        )
+        if (spot) args.push('-write_bext', '1', '-metadata', `time_reference=${spot.timeReference}`)
+        args.push(join(stage, name))
+      }
+      const renderedFrames =
+        endSample !== null && !request.preserveHandles ? endSample - startSample : sourceFrames
+      const totalSeconds =
+        renderedFrames === undefined
+          ? undefined
+          : renderedFrames / varispeedSampleRate(rate, info.sampleRate)
+      await renderProToolsAudio(bin, args, work, totalSeconds)
+      for (const [index, name] of names.entries()) {
+        work.signal?.throwIfAborted()
+        work.report?.({
+          phase: 'verify',
+          message: `Finalizing output ${index + 1}/${names.length}…`
+        })
+        const output = await verifyOutput(join(stage, name), profile, channels, spot?.timeReference)
+        if (outputFrames !== undefined && outputFrames !== output.frames)
+          throw new Error('Split channels have unequal lengths')
+        const outputMask = output.mask || (channels < 3 ? (channels === 1 ? 4 : 3) : 0)
+        if (!mono && !split && info.channelMask && outputMask !== info.channelMask) {
+          throw new Error('The WAV encoder changed the source channel layout. Choose split mono.')
         }
+        if (endSample !== null && !request.preserveHandles) {
+          const expected =
+            ((endSample - startSample) * profile.sampleRate) /
+            varispeedSampleRate(rate, info.sampleRate)
+          if (
+            Math.abs(output.frames - expected) >
+            (profile.sampleRate === varispeedSampleRate(rate, info.sampleRate) ? 0 : 1)
+          ) {
+            throw new Error(
+              'The rendered region was shorter or longer than requested. Check the source bounds.'
+            )
+          }
+        }
+        outputFrames = output.frames
+        if (copyAudio && sourceFrames !== undefined && output.frames !== sourceFrames)
+          throw new Error('The copied media has a different sample count.')
+        const identity = await readMediaIdentity(
+          join(stage, name),
+          identityWork(work, `Checking output ${index + 1}/${names.length}…`)
+        )
+        files.push({
+          path: join(destination, name),
+          channels,
+          channelMask: outputMask,
+          ...identity
+        })
       }
-      outputFrames = output.frames
-      files.push({ path: join(folder, name), channels, channelMask: outputMask, bytes: output.size })
+    }
+    const unchanged = await stat(sourcePath, { bigint: true })
+    if (
+      source.dev !== unchanged.dev ||
+      source.ino !== unchanged.ino ||
+      source.size !== unchanged.size ||
+      source.mtimeNs !== unchanged.mtimeNs ||
+      source.ctimeNs !== unchanged.ctimeNs
+    )
+      throw new Error('The source changed or was disconnected during preparation')
+    await assertSourceIdentity(
+      sourcePath,
+      sourceIdentity,
+      identityWork(work, 'Verifying the source stayed unchanged…')
+    )
+    let clipRegion: ProToolsTransfer['clipRegion']
+    if (request.preserveHandles) {
+      const scale = profile.sampleRate / varispeedSampleRate(rate, info.sampleRate)
+      const startFrame = Math.round(startSample * scale)
+      const requestedEnd = endSample === null ? outputFrames! : Math.round(endSample * scale)
+      const endFrame = Math.min(requestedEnd, outputFrames!)
+      const tolerance = profile.sampleRate === varispeedSampleRate(rate, info.sampleRate) ? 0 : 1
+      if (
+        !Number.isSafeInteger(startFrame) ||
+        !Number.isSafeInteger(requestedEnd) ||
+        startFrame < 0 ||
+        endFrame <= startFrame ||
+        requestedEnd > outputFrames! + tolerance
+      ) {
+        throw new Error(
+          'The source region is outside the available media or contains no output sample.'
+        )
+      }
+      clipRegion = { startFrame, endFrame }
     }
     const transfer: ProToolsTransfer = {
-      id, folder, files, sourceSampleRate: info.sampleRate, sourceChannels: info.channels,
-      sourceChannelMask: info.channelMask, startSample, endSample, outputFrames: outputFrames!, profile, spot
+      id,
+      folder,
+      files,
+      sourceSampleRate: info.sampleRate,
+      sourceChannels: info.channels,
+      sourceChannelMask: info.channelMask,
+      sourceIdentity,
+      startSample,
+      endSample,
+      outputFrames: outputFrames!,
+      clipRegion,
+      profile,
+      spot
     }
-    await writeFile(join(stage, 'transfer.json'), JSON.stringify({
-      schema: 1, ...transfer, source: basename(sourcePath), folder: undefined,
-      files: files.map(file => ({ ...file, path: basename(file.path) })),
-      spot: spot && { mode: 'manual-bwf', unit: 'samples-since-midnight', ...spot }
-    }, null, 2) + '\n', { flag: 'wx', flush: true })
-    // Publish the entire bundle only after all files and their manifest are verified.
-    await rename(stage, folder)
-    return transfer
+    // Retain the trusted clean render, even when Pro Tools later appends or edits its own metadata.
+    const renderedIdentities = files.map((file) => ({ bytes: file.bytes, sha256: file.sha256 }))
+    const published = await publishTransfer(
+      stage,
+      transfer,
+      {
+        varispeed: rate,
+        sumToMono: mono,
+        source: basename(sourcePath),
+        preserveHandles: !!request.preserveHandles,
+        renderMode: copyAudio ? 'copy' : 'convert',
+        mediaKey,
+        renderedIdentities
+      },
+      work,
+      !!cached
+    )
+    preparedMedia.delete(cacheKey)
+    preparedMedia.set(cacheKey, {
+      files: published.files.map((file, index) => ({ ...file, ...renderedIdentities[index] })),
+      outputFrames: published.outputFrames
+    })
+    if (preparedMedia.size > 32) preparedMedia.delete(preparedMedia.keys().next().value!)
+    return published
   } catch (error) {
     await rm(stage, { recursive: true, force: true })
+    if (
+      cached &&
+      !work.signal?.aborted &&
+      (error as NodeJS.ErrnoException).code === 'CACHED_MEDIA_UNVERIFIED'
+    ) {
+      preparedMedia.delete(cacheKey)
+      return prepareTransfer(request, destination, sourceIdentity, work)
+    }
     throw error
+  }
+}
+
+export async function prepareProToolsTransfer(
+  request: ProToolsTransferRequest,
+  destination: string,
+  expectedSourceIdentity?: ProToolsTransfer['sourceIdentity'],
+  work: ProToolsWork = {}
+): Promise<ProToolsTransfer> {
+  // A shared file becomes reusable only after its owner has committed the manifest.
+  // Serialize by canonical session folder so rollback cannot remove another send's media.
+  work.signal?.throwIfAborted()
+  const key = await realpath(destination)
+  const previous = preparations.get(key)
+  const task = (previous ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => prepareTransfer(request, destination, expectedSourceIdentity, work))
+  preparations.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (preparations.get(key) === task) preparations.delete(key)
   }
 }

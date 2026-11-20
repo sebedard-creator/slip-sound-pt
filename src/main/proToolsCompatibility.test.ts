@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
-import type { ProToolsPlacement, ProToolsTarget } from '../shared/proTools'
+import type { ProToolsPlacement, ProToolsTarget, ProToolsProgressUpdate } from '../shared/proTools'
 
 const helper = readFileSync(resolve('ptsl-local/spot.cjs'), 'utf8')
 const source = '/Sessions/Film/Audio Files/écho & "test".wav'
@@ -14,8 +14,18 @@ type Result = ProToolsPlacement & {
   target?: ProToolsTarget
 }
 interface Scenario {
+  wrongIdentity?: 'first' | 'always'
+  wrongDestination?: boolean
+  monoTarget?: boolean
+  sourceRegion?: { start: number; end: number }
+  selectionAfterChannel?: 'range' | 'end'
+  changedAfterChannel?: 'cursor' | 'track' | 'session' | 'selection'
+  failChannel?: number
+  rejectChannel?: number
+  escapedChannel?: number
   nativeInstalled?: boolean
-  targetChanged?: 'cursor' | 'session' | 'track'
+  selectionEnd?: string
+  targetChanged?: 'cursor' | 'session' | 'track' | 'selection'
   linked?: boolean
   playing?: boolean
   selectedCount?: number
@@ -77,26 +87,44 @@ async function runHelper(version: string | null, args: string[], options: Scenar
   requests: Request[]
   nativeCalls: string[][]
   connected: boolean
+  copies: string[]
+  progress: ProToolsProgressUpdate[]
 }> {
   const output: string[] = []
   const requests: Request[] = []
   const nativeCalls: string[][] = []
+  const copies: string[] = []
+  const progress: ProToolsProgressUpdate[] = []
+  const wrongPaths = new Set<string>()
   const exited = new Error('helper exited')
   const legacy = /^(?:20)?24\.3/.test(version ?? '')
   let connected = false
   let authorized = false
+  let sent = 0
+  const frameIndex = args[0] === '--stack' ? 7 : 6
+  const fullFrames = Number(args[frameIndex]) || 48000
+  const regionStart = Number(args[frameIndex + 1] ?? 0)
+  const regionEnd = Number(args[frameIndex + 2] ?? fullFrames)
+  const fillLength = Number(options.selectionEnd ?? 900) - 900
+  const end = String(900 + Math.min(regionEnd - regionStart, fillLength > 0 ? fillLength : Infinity))
   const reply = (command: number): object => {
     switch (command) {
       case 13: return {}
       case 70: return { session_id: 'test-session' }
-      case 43: return { session_path: { path: authorized && options.targetChanged === 'session'
+      case 43: return { session_path: { path: (authorized && options.targetChanged === 'session') || (sent > 0 && options.changedAfterChannel === 'session')
         ? '/Sessions/Another/Another.ptx' : '/Sessions/Film/Film.ptx' } }
       case 35: return { sample_rate: legacy ? 'SR_48000' : 'SRate_48000' }
       case 36: return { current_setting: legacy ? 'Bit24' : 'BDepth_24' }
       case 82:
-      case 131: return {
-        in_time: authorized && options.targetChanged === 'cursor' ? '901' : '900',
-        out_time: authorized && options.targetChanged === 'cursor' ? '901' : '900'
+      case 131: {
+        if ((authorized && options.targetChanged === 'cursor') || (sent > 0 && options.changedAfterChannel === 'cursor')) {
+          return { in_time: '901', out_time: '901' }
+        }
+        if ((authorized && options.targetChanged === 'selection') || (sent > 0 && options.changedAfterChannel === 'selection')) {
+          return { in_time: '900', out_time: String(BigInt(options.selectionEnd ?? '900') + 1n) }
+        }
+        return { in_time: sent > 0 && options.selectionAfterChannel === 'end' ? end : '900',
+          out_time: sent > 0 && options.selectionAfterChannel ? end : options.selectionEnd ?? '900' }
       }
       case 79: return { edit_mode_options: {
         link_track_and_edit_selection: options.linked !== false,
@@ -106,29 +134,64 @@ async function runHelper(version: string | null, args: string[], options: Scenar
       case 3: {
         if (legacy && !requests.at(-1)?.body.pagination_request) throw new Error('pagination_request')
         return { track_list: Array.from({ length: options.selectedCount ?? (options.implicitTrack ? 2 : 1) }, (_, index) => ({
-        id: authorized && options.targetChanged === 'track' ? 'other-track' : 'track-' + index, name: 'FX ' + (index + 1),
+        id: (authorized && options.targetChanged === 'track') || (sent > 0 && options.changedAfterChannel === 'track') ? 'other-track' : 'track-' + index, name: 'FX ' + (index + 1),
         type: legacy ? 'TT_Audio' : 'TType_Audio',
-        format: legacy ? (options.channelMismatch ? 'TF_Mono' : 'TF_Stereo') : 'TFormat_Stereo',
+        format: legacy ? (options.channelMismatch || options.monoTarget ? 'TF_Mono' : 'TF_Stereo') : (options.monoTarget ? 'TFormat_Mono' : 'TFormat_Stereo'),
         track_attributes: { is_selected: legacy ? (options.implicitTrack && index === 1 ? 'SetImplicitly' : 'SetExplicitly') : 'TAState_SetExplicitly' }
       })) }
       }
-      case 123: return { file_list: [{ destination_file_list: [{
-        file_path: '/Sessions/Film/Audio Files/copied.wav', clip_id_list: ['left', 'right']
-      }] }] }
-      case 124: return {}
+      case 123: {
+        const input = (requests.at(-1)!.body.file_list as string[])[0]
+        const imports = requests.filter(request => request.command === 123).length
+        const wrong = options.wrongIdentity === 'always' || (options.wrongIdentity === 'first' && imports === 1)
+        const path = options.wrongDestination ? '/Other Session/Audio Files/wrong.wav' : wrong
+          ? '/Sessions/Film/Audio Files/' + (input.startsWith('/tmp/') ? posix.basename(input) : 'old-media.wav')
+          : requests.at(-1)?.body.audio_operations === 'AOperations_AddAudio' ? input : '/Sessions/Film/Audio Files/copied.wav'
+        if (wrong) wrongPaths.add(path)
+        return { file_list: [{ destination_file_list: [{file_id: 'media-' + sent,
+          file_path: path, clip_id_list: options.monoTarget ? ['channel-' + sent] : ['left', 'right']}]}] }
+      }
+      case 127: return { clip_list: [{ clip_ids: ['region-' + sent] }] }
+      case 124: sent++; return {}
       default: throw new Error('Unexpected Pro Tools command ' + command)
     }
   }
   const context = {
     Buffer,
     __dirname: '/helpers',
-    process: { argv: ['node', 'spot.cjs', ...args], env: {}, exit: () => { throw exited } },
+    process: { argv: ['node', 'spot.cjs', ...args], env: {}, exit: () => { throw exited },
+      stderr: { write: (line: string) => {
+        expect(line.startsWith('SLIP_SOUND_PROGRESS ')).toBe(true)
+        progress.push(JSON.parse(line.slice(20)))
+      } } },
     console: { log: (line: string) => output.push(line) },
     require: (name: string): unknown => {
+      if (name === './media-identity.cjs') {
+        const readIdentity = async (path: string) => ({ bytes: 100, sha256: (wrongPaths.has(path) ? 'b' : 'a').repeat(64) })
+        const assertIdentity = async (path: string, expected: { bytes: number; sha256: string }, options?: { onProgress?: (completed: number, total: number) => void }) => {
+          options?.onProgress?.(0, 100)
+          const actual = await readIdentity(path)
+          if (!expected || actual.bytes !== expected.bytes || actual.sha256 !== expected.sha256) {
+            throw Object.assign(new Error('Unverified media identity'), { code: 'MEDIA_IDENTITY_UNVERIFIED' })
+          }
+          options?.onProgress?.(100, 100)
+          return actual
+        }
+        return { readMediaIdentity: readIdentity, assertMediaIdentity: assertIdentity,
+          copyUniqueMedia: async (path: string, _folder: string, expected: { bytes: number; sha256: string }) => {
+            await assertIdentity(path, expected)
+            const fresh = `/Sessions/Film/Audio Files/fresh-${copies.length}.wav`
+            copies.push(fresh)
+            return { path: fresh, ...expected }
+          }
+        }
+      }
       if (name === 'node:path') return posix
       if (name === 'node:fs') return {
         existsSync: () => options.nativeInstalled !== false,
-        realpathSync: (path: string) => options.symlinkEscape && path === source ? '/tmp/escaped.wav' : posix.resolve(path)
+        realpathSync: (path: string) => (options.symlinkEscape && path === source) ||
+          (options.escapedChannel && path.endsWith(`channel-${options.escapedChannel}.wav`))
+          ? '/tmp/escaped.wav' : posix.resolve(path)
       }
       if (name === 'node:child_process') return {
         execFileSync: (file: string, argv: string[]) => {
@@ -144,7 +207,9 @@ async function runHelper(version: string | null, args: string[], options: Scenar
               ? { error: 'Automation permission denied', retryable: true }
               : { authorized: true, pid: 321 })
           }
-          if (options.nativeTimeout) throw new Error('Native Spot timed out')
+          if (options.nativeTimeout || options.failChannel === sent + 1) throw new Error('Native Spot timed out')
+          if (options.rejectChannel === sent + 1) return JSON.stringify({ error: 'Rejected channel', retryable: true })
+          sent++
           return JSON.stringify({ message: 'Placed at edit insertion.', retryable: false })
         }
       }
@@ -180,15 +245,252 @@ async function runHelper(version: string | null, args: string[], options: Scenar
   } catch (error) {
     if (error !== exited) throw error
   }
-  return { result: JSON.parse(output[0]), requests, nativeCalls, connected }
+  return { result: JSON.parse(output[0]), requests, nativeCalls, connected, copies, progress }
 }
 
 async function place(options: Scenario = {}, path = source, frames = '48000'): Promise<Awaited<ReturnType<typeof runHelper>>> {
-  const target = (await runHelper('2024.3.1', ['--session'])).result.target!
+  const target = (await runHelper('2024.3.1', ['--session'], { selectionEnd: options.selectionEnd })).result.target!
   return runHelper('2024.3.1', [path, '48000', '24', '2', '3', target.token, frames], options)
 }
 
+async function stackChannels(count: number, options: Scenario = {}, version = '2024.3.1') {
+  const mono = { ...options, monoTarget: true }
+  const target = (await runHelper(version, ['--session'], { monoTarget: true, selectionEnd: options.selectionEnd })).result.target!
+  const paths = Array.from({ length: count }, (_, i) => `/Sessions/Film/Audio Files/channel-${i + 1}.wav`)
+  const bounds = options.sourceRegion ? [String(options.sourceRegion.start), String(options.sourceRegion.end)] : []
+  return { paths, ...await runHelper(version, ['--stack', JSON.stringify(paths), '48000', '24', '1', '4', target.token, '48000', ...bounds], mono) }
+}
+
 describe('Pro Tools 2024.3 direct Spot', () => {
+  it('reports final verification and only confirmed channel placements without altering its result protocol', async () => {
+    const { result, progress } = await stackChannels(3)
+    expect(result.message).toContain('Placed 3 channels')
+    expect(progress.some(update => update.phase === 'verify' && update.completed === 100 && update.total === 100)).toBe(true)
+    expect(progress.filter(update => update.message.startsWith('Confirmed')).map(update => update.completed)).toEqual([1, 2, 3])
+  })
+  it('makes a fresh copy when Pro Tools references different bytes under the same basename', async () => {
+    const target = (await runHelper('2026.4.0', ['--session'])).result.target!
+    const { result, requests, copies } = await runHelper('2026.4.0',
+      ['/tmp/clip.wav', '48000', '24', '2', '3', target.token, '48000'], { wrongIdentity: 'first' })
+    expect(result.message).toContain('Placed')
+    expect(copies).toHaveLength(1)
+    const imports = requests.filter(request => request.command === 123)
+    expect(imports).toHaveLength(2)
+    expect(imports[1].body.file_list).toEqual([copies[0]])
+    expect(requests.filter(request => request.command === 124)).toHaveLength(1)
+  })
+
+  it('never spots an unverifiable reference, even when the fresh-copy import is also wrong', async () => {
+    const target = (await runHelper('2026.4.0', ['--session'])).result.target!
+    const { result, requests, copies } = await runHelper('2026.4.0',
+      ['/tmp/clip.wav', '48000', '24', '2', '3', target.token, '48000'], { wrongIdentity: 'always' })
+    expect(result.error).toContain('unverified media reference')
+    expect(result.retryable).toBe(false)
+    expect(copies).toHaveLength(1)
+    expect(requests.some(request => request.command === 124)).toBe(false)
+  })
+
+  it('reimports only the uncertain stacked channel without duplicating earlier placements', async () => {
+    const { result, requests, copies } = await stackChannels(3, { wrongIdentity: 'first' }, '2026.4.0')
+    expect(result.message).toContain('Placed 3 channels')
+    expect(copies).toHaveLength(1)
+    expect(requests.filter(request => request.command === 123)).toHaveLength(4)
+    expect(requests.filter(request => request.command === 124)).toHaveLength(3)
+  })
+
+  it('refuses a legacy reference whose content differs from the prepared fingerprint', async () => {
+    const target = (await runHelper('2024.3.1', ['--session'])).result.target!
+    const { result, nativeCalls } = await runHelper('2024.3.1',
+      [source, '48000', '24', '2', '3', target.token, '48000', '0', '48000',
+        JSON.stringify([{ bytes: 100, sha256: 'b'.repeat(64) }])])
+    expect(result.error).toContain('identity')
+    expect(result.retryable).toBe(true)
+    expect(nativeCalls).toEqual([])
+  })
+
+  it('adds existing session media directly without copying or changing the referenced file path', async () => {
+    const target = (await runHelper('2026.4.0', ['--session'])).result.target!
+    const { result, requests } = await runHelper('2026.4.0',
+      [source, '48000', '24', '2', '3', target.token, '48000'])
+    expect(result.message).toContain('Placed')
+    expect(requests.find(request => request.command === 123)?.body).toEqual({
+      file_list: [source], audio_operations: 'AOperations_AddAudio'
+    })
+  })
+
+  it('forces an external-media copy into the current session Audio Files directory', async () => {
+    const target = (await runHelper('2026.4.0', ['--session'])).result.target!
+    const { result, requests } = await runHelper('2026.4.0',
+      ['/tmp/external.wav', '48000', '24', '2', '3', target.token, '48000'])
+    expect(result.message).toContain('Placed')
+    expect(requests.find(request => request.command === 123)?.body).toMatchObject({
+      audio_operations: 'AOperations_CopyAudio', destination_path: '/Sessions/Film/Audio Files'
+    })
+  })
+
+  it('refuses timeline placement if Pro Tools reports media in a different session folder', async () => {
+    const target = (await runHelper('2026.4.0', ['--session'])).result.target!
+    const { result, requests } = await runHelper('2026.4.0',
+      ['/tmp/external.wav', '48000', '24', '2', '3', target.token, '48000'], { wrongDestination: true })
+    expect(result.error).toContain('session Audio Files')
+    expect(result.retryable).toBe(false)
+    expect(requests.some(request => request.command === 124)).toBe(false)
+  })
+
+  it('sends source-region boundaries against the whole legacy WAV for editable handles', async () => {
+    const target = (await runHelper('2024.3.1', ['--session'], { selectionEnd: '1900' })).result.target!
+    const { result, nativeCalls } = await runHelper('2024.3.1',
+      [source, '48000', '24', '2', '3', target.token, '48000', '200', '4200'], { selectionEnd: '1900' })
+    expect(result.message).toContain('Placed')
+    expect(nativeCalls).toEqual([['--authorize'], [source, '1200', '321', '0', '200']])
+  })
+
+  it('keeps handles for each stacked channel and offsets by the visible region length', async () => {
+    const { result, paths, nativeCalls } = await stackChannels(3, { sourceRegion: { start: 200, end: 4200 },
+      selectionEnd: '1900', selectionAfterChannel: 'end' })
+    expect(result.message).toContain('Placed 3 channels')
+    expect(nativeCalls.slice(1)).toEqual(paths.map((path, i) =>
+      [path, '1200', '321', i ? '-1000' : '0', '200']))
+  })
+
+  it('creates modern mono regions from full imported files before stacking them', async () => {
+    const { result, requests } = await stackChannels(3, { sourceRegion: { start: 200, end: 4200 },
+      selectionEnd: '1900', selectionAfterChannel: 'range' }, '2026.4.0')
+    expect(result.message).toContain('Placed 3 channels')
+    const creations = requests.filter(request => request.command === 127)
+    expect(creations).toHaveLength(3)
+    for (const [i, creation] of creations.entries()) expect(creation.body).toMatchObject({ clip_list: [{
+      channel_format: 'SFormat_Mono', clip_info: [{ file_id: `media-${i}`,
+        src_start_point: { position: 200 }, src_end_point: { position: 1200 } }]
+    }] })
+    expect(requests.filter(request => request.command === 124).map(request => request.body.src_clips))
+      .toEqual([['region-0'], ['region-1'], ['region-2']])
+  })
+
+  it('rejects source-region bounds beyond the declared full media before sending', async () => {
+    const target = (await runHelper('2024.3.1', ['--session'])).result.target!
+    const { result, nativeCalls } = await runHelper('2024.3.1',
+      [source, '48000', '24', '2', '3', target.token, '48000', '200', '48001'])
+    expect(result.error).toContain('Invalid source region')
+    expect(result.retryable).toBe(true)
+    expect(nativeCalls).toEqual([])
+  })
+
+  it('exposes both selection bounds and changes the token when only the end moves', async () => {
+    const a = (await runHelper('2024.3.1', ['--session'], { selectionEnd: '96900' })).result.target!
+    const b = (await runHelper('2024.3.1', ['--session'], { selectionEnd: '96901' })).result.target!
+    expect(a).toMatchObject({ position: '900', selectionEnd: '96900' })
+    expect(a.token).not.toBe(b.token)
+  })
+
+  it('spots capped media at the beginning of a time selection', async () => {
+    const { result, nativeCalls } = await place({ selectionEnd: '24900' }, source, '24000')
+    expect(result.message).toContain('Placed')
+    expect(nativeCalls).toEqual([['--authorize'], [source, '24000', '321']])
+  })
+
+  it('limits only the legacy region while referencing the complete media file', async () => {
+    const { result, nativeCalls } = await place({ selectionEnd: '24900' })
+    expect(result.message).toContain('Placed')
+    expect(nativeCalls).toEqual([['--authorize'], [source, '24000', '321']])
+  })
+
+  it('rechecks a selection-end change after authorization before sending audio', async () => {
+    const { result, nativeCalls } = await place({ selectionEnd: '96900', targetChanged: 'selection' })
+    expect(result.error).toContain('target changed')
+    expect(result.retryable).toBe(true)
+    expect(nativeCalls).toEqual([['--authorize']])
+  })
+
+  it.each(['range', 'end'] as const)('keeps a short clip anchored inside a longer fill when Spot leaves a %s', async selectionAfterChannel => {
+    const { result, nativeCalls } = await stackChannels(3, { selectionEnd: '96900', selectionAfterChannel })
+    expect(result.message).toContain('Placed 3 channels')
+    expect(nativeCalls.slice(1).map(args => args[1])).toEqual(['48000', '48000', '48000'])
+    expect(nativeCalls.slice(1).map(args => args[3])).toEqual(selectionAfterChannel === 'end'
+      ? ['0', '-48000', '-48000'] : ['0', '0', '0'])
+  })
+
+  it('stops stacked fill when the user changes only the original selection end', async () => {
+    const { result, nativeCalls } = await stackChannels(3, { selectionEnd: '96900', changedAfterChannel: 'selection' })
+    expect(result.error).toContain('1 of 3 channels confirmed')
+    expect(result.retryable).toBe(false)
+    expect(nativeCalls).toHaveLength(2)
+  })
+
+  it('preserves the selected start for modern PTSL fill placement', async () => {
+    const target = (await runHelper('2026.4.0', ['--session'], { selectionEnd: '24900' })).result.target!
+    const { result, requests } = await runHelper('2026.4.0',
+      ['/tmp/fill.wav', '48000', '24', '2', '3', target.token, '48000'], { selectionEnd: '24900' })
+    expect(result.message).toContain('Placed on FX 1')
+    const creation = requests.find(request => request.command === 127)!
+    expect(creation.body).toMatchObject({ clip_list: [{ channel_format: 'SFormat_Stereo', clip_info: [
+      { file_id: 'media-0', src_start_point: { position: 0 }, src_end_point: { position: 24000 } },
+      { file_id: 'media-0', src_start_point: { position: 0 }, src_end_point: { position: 24000 } }
+    ] }] })
+    expect(requests.find(request => request.command === 124)?.body).toMatchObject({
+      src_clips: ['region-0'], dst_location_data: { location: { location: '900' } }
+    })
+  })
+
+  it.each([2, 3, 8])('stacks %s discrete channels in source order on the same mono insertion', async count => {
+    const { result, paths, nativeCalls } = await stackChannels(count, { selectionAfterChannel: 'range' })
+    expect(result.message).toContain(`Placed ${count} channels`)
+    expect(nativeCalls[0]).toEqual(['--authorize'])
+    expect(nativeCalls.slice(1)).toEqual(paths.map(path => [path, '48000', '321', '0']))
+  })
+
+  it('compensates only for its own cursor moving to the end of the previous channel', async () => {
+    const { result, paths, nativeCalls } = await stackChannels(2, { selectionAfterChannel: 'end' })
+    expect(result.message).toContain('at sample 900')
+    expect(nativeCalls.slice(1)).toEqual([
+      [paths[0], '48000', '321', '0'], [paths[1], '48000', '321', '-48000']
+    ])
+  })
+
+  it.each(['cursor', 'track', 'session'] as const)('stops after a %s change between channels without permitting a duplicate retry', async changedAfterChannel => {
+    const { result, nativeCalls } = await stackChannels(3, { changedAfterChannel })
+    expect(result.error).toContain('1 of 3 channels confirmed')
+    expect(result.retryable).toBe(false)
+    expect(nativeCalls).toHaveLength(2)
+  })
+
+  it('keeps consent rejection retryable before sending the first channel', async () => {
+    const { result, nativeCalls } = await stackChannels(2, { denied: true })
+    expect(result.retryable).toBe(true)
+    expect(nativeCalls).toEqual([['--authorize']])
+  })
+
+  it('checks every channel stays in Audio Files before authorizing or sending any', async () => {
+    const { result, nativeCalls } = await stackChannels(3, { escapedChannel: 2 })
+    expect(result.error).toContain('Audio Files')
+    expect(result.retryable).toBe(true)
+    expect(nativeCalls).toEqual([])
+  })
+
+  it('rechecks the original target after consent before sending the first stacked channel', async () => {
+    const { result, nativeCalls } = await stackChannels(2, { targetChanged: 'cursor' })
+    expect(result.error).toContain('target changed')
+    expect(result.retryable).toBe(true)
+    expect(nativeCalls).toEqual([['--authorize']])
+  })
+
+  it.each([{ failChannel: 2 }, { rejectChannel: 2 }])('reports partial placement and sends no later channels after failure: %j', async options => {
+    const { result, nativeCalls } = await stackChannels(3, options)
+    expect(result.error).toContain('1 of 3 channels confirmed')
+    expect(result.retryable).toBe(false)
+    expect(nativeCalls).toHaveLength(3)
+  })
+
+  it('places modern PTSL mono clips individually at the same explicit sample and track', async () => {
+    const { result, requests, nativeCalls } = await stackChannels(3, { selectionAfterChannel: 'end' }, '2026.4.0')
+    expect(result.message).toContain('Placed 3 channels')
+    expect(nativeCalls).toEqual([])
+    const placements = requests.filter(request => request.command === 124)
+    expect(placements).toHaveLength(3)
+    for (const placement of placements) expect(placement.body).toMatchObject({ dst_track_id: 'track-0',
+      dst_location_data: { location: { time_type: 'TLType_Samples', location: '900' } } })
+  })
+
   it.each(['2024.3.1', '24.3.1', '2024.3'])('offers legacy Spot for %s when the native helper is installed', async version => {
     const { result, connected } = await runHelper(version, ['--capabilities'])
     expect(result).toEqual({ version, directSpot: true })

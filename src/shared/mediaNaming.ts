@@ -1,0 +1,114 @@
+import type { MediaMetadata } from './catalog'
+
+export const MAX_MEDIA_FILENAME_CHARACTERS = 150
+const MAX_FILENAME_BYTES = 255
+export interface MediaNameFields {
+  description?: string
+  category?: string
+  library?: string
+  source?: string
+  fallback?: string
+}
+
+export function mediaNameFields(row: {
+  filename: string
+  category?: string | null
+  subcategory?: string | null
+  metadata?: Pick<MediaMetadata, 'library' | 'source' | 'category'> & {
+    bwf?: { description: string }
+  }
+}): MediaNameFields {
+  const category =
+    row.category && row.category !== 'Uncategorized' ? row.category : row.metadata?.category
+  return {
+    description: row.metadata?.bwf?.description,
+    category: category ? category + (row.subcategory ? ' / ' + row.subcategory : '') : undefined,
+    library: row.metadata?.library,
+    source: row.metadata?.source,
+    fallback: row.filename.replace(/\.[^.]+$/, '')
+  }
+}
+
+function clean(value: unknown): string {
+  return typeof value === 'string'
+    ? value
+        .normalize('NFC')
+        // eslint-disable-next-line no-control-regex -- filenames cannot contain control characters or path separators
+        .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/^\.+/, '')
+        .replace(/[. ]+$/, '')
+    : ''
+}
+
+function bytes(value: string): number {
+  return new TextEncoder().encode(value.normalize('NFD')).length
+}
+function prefix(value: string, characters: number, byteLimit: number): string {
+  let output = '',
+    used = 0
+  for (const character of value) {
+    const size = bytes(character)
+    if (characters <= 0 || used + size > byteLimit) break
+    output += character
+    characters--
+    used += size
+  }
+  return output.replace(/[. ]+$/, '')
+}
+
+// Allocation order differs intentionally from display order. Every suffix and the extension consumes the same budget.
+export function mediaFilename(
+  fields: MediaNameFields,
+  id: string,
+  extension: 'wav' | 'ogg' = 'wav',
+  effects = '',
+  channel = ''
+): string {
+  if (
+    !/^[a-f0-9]{12}$/i.test(id) ||
+    !/^(?:__vs[0-9.]+)?(?:__mono)?$/.test(effects) ||
+    !/^(?:\.[LR]|_CH\d{2})?$/.test(channel)
+  )
+    throw new Error('Invalid media filename suffix')
+  const suffix = `${effects}_${id}${channel}.${extension}`
+  if (
+    !['wav', 'ogg'].includes(extension) ||
+    suffix.length >= MAX_MEDIA_FILENAME_CHARACTERS ||
+    bytes(suffix) >= MAX_FILENAME_BYTES
+  ) {
+    throw new Error('Media filename suffix exceeds its budget')
+  }
+  const values = {
+    description: clean(fields.description),
+    category: clean(fields.category),
+    library: clean(fields.library),
+    source: clean(fields.source)
+  }
+  if (!Object.values(values).some(Boolean)) {
+    return (
+      prefix(
+        clean(fields.fallback) || 'audio',
+        MAX_MEDIA_FILENAME_CHARACTERS - suffix.length,
+        MAX_FILENAME_BYTES - bytes(suffix)
+      ) + suffix
+    )
+  }
+  let characters = MAX_MEDIA_FILENAME_CHARACTERS - suffix.length
+  let byteLimit = MAX_FILENAME_BYTES - bytes(suffix)
+  let count = 0
+  for (const key of ['source', 'description', 'library', 'category'] as const) {
+    const separator = count > 0 ? 1 : 0
+    values[key] = prefix(values[key], characters - separator, byteLimit - separator)
+    if (values[key]) {
+      characters -= Array.from(values[key]).length + separator
+      byteLimit -= bytes(values[key]) + separator
+      count++
+    }
+  }
+  return (
+    [values.description, values.category, values.library, values.source].filter(Boolean).join('_') +
+    suffix
+  )
+}

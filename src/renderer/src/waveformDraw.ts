@@ -1,7 +1,62 @@
-// Canvas helpers shared by the Slicer and Seamless Loop editors.
-import type { PeakData } from './slicer'
+// Min/max per fixed-size bucket of samples, folded across channels. Drawing a
+// zoomed-out view aggregates buckets instead of rescanning millions of
+// samples every frame; zoomed-in views read raw samples instead.
+export interface PeakData {
+  bucketSize: number
+  min: Float32Array
+  max: Float32Array
+}
+
+export function buildPeaks(channels: Float32Array[], bucketSize = 256): PeakData {
+  const length = channels.reduce((n, ch) => Math.max(n, ch.length), 0)
+  const count = Math.max(1, Math.ceil(length / bucketSize))
+  const min = new Float32Array(count)
+  const max = new Float32Array(count)
+  for (let b = 0; b < count; b++) {
+    const from = b * bucketSize
+    const to = Math.min(length, from + bucketSize)
+    let lo = 0
+    let hi = 0
+    for (const ch of channels) {
+      for (let i = from; i < to && i < ch.length; i++) {
+        const v = ch[i]
+        if (v < lo) lo = v
+        if (v > hi) hi = v
+      }
+    }
+    min[b] = lo
+    max[b] = hi
+  }
+  return { bucketSize, min, max }
+}
+
+// A single visual scale preserves channel balance and remains stable when zooming.
+// Compute it from cached overview peaks; audio samples and playback gain are untouched.
+export function waveformDisplayScale(channels: readonly Float32Array[]): number {
+  let maximum = 0
+  for (const channel of channels) {
+    for (const peak of channel) {
+      if (Number.isFinite(peak)) maximum = Math.max(maximum, Math.abs(peak))
+    }
+  }
+  return maximum > 0 && maximum < 1 ? 1 / maximum : 1
+}
+
+// Waveform peak data and drawing helpers for audio previews and loop editing.
 
 export const RULER_H = 20
+
+export function readCanvasTheme(): Record<'panelHeader' | 'input' | 'border' | 'accent' | 'muted' | 'selection', string> {
+  const style = getComputedStyle(document.documentElement)
+  return {
+    panelHeader: style.getPropertyValue('--bg-panel-header').trim(),
+    input: style.getPropertyValue('--bg-input').trim(),
+    border: style.getPropertyValue('--border-color').trim(),
+    accent: style.getPropertyValue('--accent-color').trim(),
+    muted: style.getPropertyValue('--text-muted').trim(),
+    selection: style.getPropertyValue('--accent-subtle').trim()
+  }
+}
 
 // Decoded audio plus its bucketed peaks, as the drawing helpers need it.
 export interface WaveSource {
@@ -118,12 +173,13 @@ export function drawRuler(
 ): void {
   const span = ve - vs
   const xOf = (t: number): number => ((t - vs) / span) * width
-  ctx.fillStyle = '#1a1b1e'
+  const colors = readCanvasTheme()
+  ctx.fillStyle = colors.panelHeader
   ctx.fillRect(0, 0, width, RULER_H)
   const step = rulerStep(span, width)
   const decimals = step < 0.01 ? 3 : step < 0.1 ? 2 : step < 1 ? 1 : 0
-  ctx.strokeStyle = '#3a3d42'
-  ctx.fillStyle = '#8b949e'
+  ctx.strokeStyle = colors.border
+  ctx.fillStyle = colors.muted
   ctx.font = '10px JetBrains Mono, monospace'
   ctx.textBaseline = 'middle'
   ctx.beginPath()
