@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const asar = require('@electron/asar');
 const { inspectPayload, checkPersonalPath } = require('./verify-release.cjs');
-const version = require('../../package.json').version;
+const { version, productName } = require('../../package.json');
 
 async function imageFixture(callback) {
   const temporaryRoot = fs.realpathSync(os.tmpdir());
@@ -14,7 +14,7 @@ async function imageFixture(callback) {
   let readlinkMock;
   try {
     const mount = path.join(root, 'image');
-    const resources = path.join(mount, 'Slip Sound Beta.app', 'Contents', 'Resources');
+    const resources = path.join(mount, `${productName}.app`, 'Contents', 'Resources');
     fs.mkdirSync(resources, { recursive: true });
     const applications = path.join(mount, 'Applications');
     if (process.platform === 'win32') {
@@ -27,7 +27,7 @@ async function imageFixture(callback) {
     const stage = path.join(root, 'stage');
     fs.mkdirSync(path.join(stage, 'out', 'main'), { recursive: true });
     fs.mkdirSync(path.join(stage, 'resources'));
-    fs.writeFileSync(path.join(stage, 'package.json'), JSON.stringify({ version }));
+    fs.writeFileSync(path.join(stage, 'package.json'), JSON.stringify({ version, productName }));
     fs.writeFileSync(path.join(stage, 'out', 'main', 'index.js'), 'module.exports = {}');
     fs.writeFileSync(path.join(stage, 'resources', 'icon.png'), 'icon fixture');
     await callback({ mount, resources, stage });
@@ -58,6 +58,14 @@ test('refuses a personal preferences file in the actual application archive', as
     fs.writeFileSync(path.join(stage, 'prefs.json'), '{"projects":["private"]}');
     await asar.createPackage(stage, path.join(resources, 'app.asar'));
     assert.throws(() => inspectPayload(mount), /Unexpected archive root/);
+  });
+});
+
+test('refuses stale branding in an otherwise clean application archive', async () => {
+  await imageFixture(async ({ mount, resources, stage }) => {
+    fs.writeFileSync(path.join(stage, 'package.json'), JSON.stringify({ version, productName: 'Slip Sound Beta' }));
+    await asar.createPackage(stage, path.join(resources, 'app.asar'));
+    assert.throws(() => inspectPayload(mount), /Packaged name/);
   });
 });
 

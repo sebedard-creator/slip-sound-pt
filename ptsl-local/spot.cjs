@@ -14,8 +14,13 @@ function proToolsVersion() {
 const version = proToolsVersion();
 const legacy = process.env.SLIP_SOUND_PTSL3 === '1' || /^(?:20)?24\.3(?:\.|$)/.test(version || '');
 const legacyHelper = join(__dirname, 'pro-tools-spot-legacy');
+const serving = process.argv[2] === '--serve';
+let requestId;
+function capabilities() {
+  return {version, directSpot: Boolean(version) && (!legacy || existsSync(legacyHelper))};
+}
 if (process.argv[2] === '--capabilities') {
-  console.log(JSON.stringify({version, directSpot: Boolean(version) && (!legacy || existsSync(legacyHelper))}));
+  console.log(JSON.stringify(capabilities()));
   process.exit(0);
 }
 const {readMediaIdentity, assertMediaIdentity, copyUniqueMedia} = require('./media-identity.cjs');
@@ -25,15 +30,29 @@ function reportProgress(phase, message, completed, total, unit) {
   const now = Date.now();
   if (phase === 'verify' && completed !== 0 && completed !== total && now - lastProgressTime < 100) return;
   lastProgressTime = now;
-  process.stderr.write('SLIP_SOUND_PROGRESS ' + JSON.stringify({phase,message,completed,total,unit}) + '\n');
+  process.stderr.write('SLIP_SOUND_PROGRESS ' + JSON.stringify({phase,message,completed,total,unit,requestId}) + '\n');
 }
 function verifyMedia(path, identity) {
   return assertMediaIdentity(path, identity, {onProgress:(completed,total) =>
     reportProgress('verify', 'Final media verification…', completed, total, 'bytes')});
 }
 const http2 = require('node:http2');
-const server = http2.connect('http://127.0.0.1:31416');
-server.on('error', () => {});
+let server;
+function connection() {
+  if (!server || server.destroyed || server.closed) {
+    session = '';
+    const client = server = http2.connect('http://127.0.0.1:31416');
+    client.on('error', () => {});
+    client.on('close', () => { if (server === client) { server = undefined; session = ''; } });
+  }
+  return server;
+}
+function resetConnection() {
+  const old = server;
+  server = undefined;
+  session = '';
+  old?.destroy();
+}
 function varint(value) {
   const bytes = [];
   while (value >= 128) {
@@ -75,11 +94,12 @@ function fields(bytes) {
 }
 let session = '';
 async function call(command, body) {
+  const client = connection();
   const header = Buffer.concat([number(2, command), ...(legacy ? [number(3, 3)] : [number(3, 2026), number(5, 4)]), data(4, session)]);
   const payload = Buffer.concat([data(1, header), ...(body ? [data(2, JSON.stringify(body))] : [])]);
   const frame = Buffer.alloc(5);
   frame.writeUInt32BE(payload.length, 1);
-  const request = server.request({':method':'POST', ':path':'/ptsl.PTSL/SendGrpcRequest', 'content-type':'application/grpc', te:'trailers'});
+  const request = client.request({':method':'POST', ':path':'/ptsl.PTSL/SendGrpcRequest', 'content-type':'application/grpc', te:'trailers'});
   request.setTimeout(12000, () => request.destroy(Error('Pro Tools timeout')));
   let status;
   request.on('response', headers => { status = headers['grpc-status']; });
@@ -101,9 +121,9 @@ async function call(command, body) {
 let importStarted = false;
 let placedChannels = 0;
 let totalChannels = 0;
-async function spot() {
-  const stacking = process.argv[2] === '--stack';
-  const [wav, sampleRate, bitDepth, channelCount, channelMask, expectedTarget, frames, sourceStart = '0', sourceEnd = frames, identityJson] = process.argv.slice(stacking ? 3 : 2);
+async function spot(args = process.argv.slice(2)) {
+  const stacking = args[0] === '--stack';
+  const [wav, sampleRate, bitDepth, channelCount, channelMask, expectedTarget, frames, sourceStart = '0', sourceEnd = frames, identityJson] = args.slice(stacking ? 1 : 0);
   const stack = stacking ? JSON.parse(wav) : null;
   if (stacking && (!Array.isArray(stack) || stack.length < 2 || stack.length > 32 ||
       stack.some(path => typeof path !== 'string' || !isAbsolute(path)) || new Set(stack).size !== stack.length ||
@@ -124,26 +144,33 @@ async function spot() {
   if (legacy && !inspecting && !existsSync(legacyHelper)) {
     throw Error('The Pro Tools 2024.3 Spot helper is missing. Install the updated macOS build.');
   }
-  if (legacy) await call(13);
-  const registration = await call(70, {company_name:'Slip Sound Local', application_name:'Slip Sound Spot'});
-  session = registration.session_id;
-  if (!session) throw Error('Could not connect to Pro Tools.');
+  connection();
+  if (!session) {
+    if (legacy) await call(13);
+    const registration = await call(70, {company_name:'Slip Sound PT', application_name:'Slip Sound PT'});
+    session = registration.session_id;
+    if (!session) throw Error('Could not connect to Pro Tools.');
+  }
   if (pathOnly) {
     const {session_path} = await call(43);
     return {sessionPath: session_path?.path ? realpathSync(session_path.path) : undefined};
   }
   async function target(ownSelection) {
-    const {session_path} = await call(43);
-    const {sample_rate} = await call(35);
-    const {current_setting} = await call(36);
-    const {in_time, out_time} = legacy
-      ? await call(82, {time_scale:'Samples'})
-      : await call(131, {location_type:'TLType_Samples'});
-    const {track_list} = await call(3, legacy ? {
+    // These are independent read-only requests. Keep all target/transport checks,
+    // but avoid seven network round trips in series for each fresh snapshot.
+    const [pathInfo, rateInfo, depthInfo, selectionInfo, trackInfo, editInfo, transport] = await Promise.all([
+      call(43), call(35), call(36), legacy ? call(82, {time_scale:'Samples'}) : call(131, {location_type:'TLType_Samples'}),
+      call(3, legacy ? {
       pagination_request: {limit:1000, offset:0},
       track_filter_list: [{filter:'Selected', is_inverted:false}],
       is_filter_list_additive: false
-    } : undefined);
+      } : undefined), legacy ? call(79) : undefined, legacy ? call(59) : undefined
+    ]);
+    const {session_path} = pathInfo;
+    const {sample_rate} = rateInfo;
+    const {current_setting} = depthInfo;
+    const {in_time, out_time} = selectionInfo;
+    const {track_list} = trackInfo;
     const selectedStates = legacy
       ? ['SetExplicitly', 'SetExplicitlyAndImplicitly', 'SetImplicitly']
       : ['TAState_SetExplicitly', 'TAState_SetExplicitlyAndImplicitly'];
@@ -163,11 +190,10 @@ async function spot() {
       selectionEnd = ownSelection.originalEnd;
     }
     if (legacy) {
-      const {edit_mode_options} = await call(79);
+      const {edit_mode_options} = editInfo;
       if (!edit_mode_options?.link_track_and_edit_selection || !edit_mode_options?.link_timeline_and_edit_selection) {
         throw Error('Enable Link Track and Edit Selection and Link Timeline and Edit Selection in Pro Tools.');
       }
-      const transport = await call(59);
       if (transport.current_setting !== 'TS_TransportStopped') throw Error('Stop Pro Tools before placing audio.');
     }
     if (!session_path?.path) throw Error('Open a saved Pro Tools session.');
@@ -401,10 +427,46 @@ async function spot() {
   reportProgress('place', 'Pro Tools confirmed the clip.', 1, 1, 'channels');
   return {message:'Placed on ' + before.name + ' at sample ' + before.position + '.'};
 }
-spot().then(result => {
-  console.log(JSON.stringify({...result, retryable:result.retryable === true}));
-}).catch(error => {
+function failure(error) {
   const suffix = importStarted ? ' Check the Pro Tools Clip List and timeline before preparing another transfer.' : '';
   const progress = totalChannels && importStarted ? `${placedChannels} of ${totalChannels} channels confirmed. ` : '';
-  console.log(JSON.stringify({error:progress + error.message + suffix, retryable:!importStarted}));
-}).finally(() => server.destroy());
+  return {error:progress + error.message + suffix, retryable:!importStarted};
+}
+if (serving) {
+  async function serve() {
+    const lines = require('node:readline').createInterface({input:process.stdin, crlfDelay:Infinity, terminal:false});
+    try {
+      for await (const line of lines) {
+        if (line.length > 1024 * 1024) throw Error('Helper request is too large.');
+        const request = JSON.parse(line);
+        if (!Number.isSafeInteger(request.id) || !Array.isArray(request.args) ||
+            request.args.length > 64 || request.args.some(value => typeof value !== 'string'))
+          throw Error('Invalid helper request.');
+        requestId = request.id;
+        importStarted = false; placedChannels = 0; totalChannels = 0; lastProgressTime = 0;
+        const started = Date.now();
+        let result;
+        try {
+          if (request.args[0] === '--capabilities') result = capabilities();
+          else {
+            try { result = await spot(request.args); }
+            catch (error) {
+              // Only inspection can be retried after a disconnected/stale PTSL
+              // registration. A placement is never replayed automatically.
+              if (!['--session', '--session-path'].includes(request.args[0])) throw error;
+              resetConnection();
+              result = await spot(request.args);
+            }
+          }
+          result = {...result, retryable:result.retryable === true};
+        } catch (error) { result = failure(error); }
+        process.stdout.write(JSON.stringify({id:request.id, result, elapsedMs:Date.now()-started}) + '\n');
+        requestId = undefined;
+      }
+    } finally { resetConnection(); }
+  }
+  serve().catch(error => { console.error(error.message); process.exitCode = 1; });
+} else {
+  spot().then(result => console.log(JSON.stringify({...result, retryable:result.retryable === true})))
+    .catch(error => console.log(JSON.stringify(failure(error)))).finally(resetConnection);
+}

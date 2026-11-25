@@ -1,11 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
+import { randomUUID } from 'node:crypto'
 import { dirname, join, relative } from 'path'
 import { folderRange } from '../shared/folders'
 import { ftsQuery } from '../shared/searchQuery'
 export { ftsQuery } from '../shared/searchQuery'
 
 import type { MediaMetadata } from '../shared/catalog'
-import { EMBEDDED_CATEGORY_VERSION, searchableMetadata } from './mediaMetadata'
+import { CATALOG_METADATA_VERSION, EMBEDDED_CATEGORY_VERSION, searchableMetadata } from './mediaMetadata'
 import type { SplitAudioSource } from './audioSource'
 
 export const DB_FILENAME = 'slip-sound.db'
@@ -418,6 +419,51 @@ function buildOrderByClause(sortBy: SortColumn | undefined, sortDir: SortDir | u
   return ` ORDER BY ${col} ${dir} NULLS LAST, s.filename COLLATE NOCASE ASC, s.id ASC`
 }
 
+export function orderedMetadataSelection(db: DatabaseSync, ids: number[], sortBy?: string, sortDir?: string): Iterable<{ id: number; path: string; filename: string }> {
+  if (!Array.isArray(ids) || ids.length < 2 || ids.length > 2000000 ||
+    ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('Select at least two library sounds.')
+  db.exec('CREATE TEMP TABLE IF NOT EXISTS metadata_selection(id INTEGER PRIMARY KEY); DELETE FROM metadata_selection; BEGIN')
+  try {
+    const add = db.prepare('INSERT OR IGNORE INTO metadata_selection VALUES(?)')
+    for (const id of ids) add.run(id)
+    db.exec('COMMIT')
+  } catch (error) { db.exec('ROLLBACK'); throw error }
+  const count = db.prepare(`SELECT count(*) AS n FROM metadata_selection b JOIN sounds s ON s.id=b.id
+    WHERE NOT EXISTS(SELECT 1 FROM sound_members WHERE path=s.path)`).get()!.n
+  if (count !== new Set(ids).size) throw new Error('The selected sounds changed. Select the logical library results again.')
+  const order = buildOrderByClause(sortBy as SortColumn, sortDir as SortDir) || buildOrderByClause('filename', 'asc')
+  return db.prepare(`SELECT s.id,s.path,s.filename FROM metadata_selection b JOIN sounds s ON s.id=b.id${order}`)
+    .iterate() as unknown as Iterable<{ id: number; path: string; filename: string }>
+}
+
+export function renameCatalogMetadataPaths(db: DatabaseSync, mappings: { id: number; from: string; to: string }[]): void {
+  const changes = mappings.filter(mapping => mapping.from !== mapping.to)
+  if (!changes.length) return
+  const find = db.prepare('SELECT path FROM sounds WHERE id=?')
+  if (changes.every(mapping => find.get(mapping.id)?.path === mapping.to)) return
+  if (changes.some(mapping => find.get(mapping.id)?.path !== mapping.from))
+    throw new Error('The catalog paths changed during renaming.')
+  const group = db.prepare('SELECT 1 FROM sound_groups WHERE primary_path=?')
+  const reserved = randomUUID()
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const stage = db.prepare('UPDATE sounds SET path=? WHERE id=?')
+    for (const mapping of changes) stage.run(mapping.from + '.slip-path-' + reserved, mapping.id)
+    for (const mapping of changes) {
+      const physical = mapping.to.split(/[/\\]/).pop()!
+      const isGroup = !!group.get(mapping.from)
+      const logical = isGroup ? physical.replace(/\.L(?=\.(wav|bwf)$)/i, '') : physical
+      db.prepare('UPDATE sounds SET path=?,filename=? WHERE id=?').run(mapping.to, logical, mapping.id)
+      db.prepare('UPDATE sound_members SET path=? WHERE path=?').run(mapping.to, mapping.from)
+      db.prepare('UPDATE sound_members SET primary_path=? WHERE primary_path=?').run(mapping.to, mapping.from)
+      db.prepare('UPDATE sound_groups SET primary_path=?,original_filename=? WHERE primary_path=?')
+        .run(mapping.to, physical, mapping.from)
+    }
+    db.exec('COMMIT')
+    invalidateSearchCache(db)
+  } catch (error) { db.exec('ROLLBACK'); throw error }
+}
+
 interface SoundRowRaw {
   id: number
   path: string
@@ -463,6 +509,36 @@ export function getSoundByPath(db: DatabaseSync, path: string): SoundRow | null 
     )
     .get(path, path) as SoundRowRaw | undefined
   return row ? parseRow(row) : null
+}
+
+// Refresh only edited files. Keep IDs, Popularity, scan state and split membership.
+export function updateEmbeddedMetadata(
+  db: DatabaseSync,
+  rows: { path: string; metadata: MediaMetadata; filesize: number; mtime: number; fileKey: string }[],
+  group?: SplitAudioSource,
+  priorStates?: SoundState[]
+): void {
+  const update = db.prepare(`UPDATE sounds SET metadata_json=?, metadata_text=?,
+    category=?, subcategory=?, confidence=?, category_manual=0, matched_terms='[]',
+    filesize=?, mtime=?, file_key=?, catalog_version=?, missing=0 WHERE path=?`)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    for (const row of rows) {
+      const metadata = row.metadata
+      if (update.run(JSON.stringify(metadata), searchableMetadata(metadata) || null,
+        metadata.category || 'Uncategorized', metadata.subcategory || null, metadata.category ? 1 : 0,
+        row.filesize, row.mtime, row.fileKey, CATALOG_METADATA_VERSION, row.path).changes !== 1)
+        throw new Error('The edited file is no longer in the catalog.')
+    }
+    if (group) {
+      db.prepare('UPDATE sound_groups SET original_filesize=?, version=? WHERE primary_path=?')
+        .run(group.primarySize, group.version, group.primary)
+      db.prepare('UPDATE sounds SET filesize=? WHERE path=?').run(group.filesize, group.primary)
+    }
+    if (priorStates) restoreSoundStates(db, priorStates)
+    db.exec('COMMIT')
+    invalidateSearchCache(db)
+  } catch (error) { db.exec('ROLLBACK'); throw error }
 }
 
 // Manually assigns a category/subcategory to a sound, marking it so a future
@@ -809,7 +885,9 @@ export function restoreSoundStates(db: DatabaseSync, states: SoundState[]): void
     `UPDATE sounds SET category = ?, subcategory = ?, confidence = ?, matched_terms = ?,
        category_manual = ? WHERE path = ?`
   )
-  db.exec('BEGIN')
+  // Metadata rollback restores local categories in the same transaction as file metadata.
+  const ownTransaction = !db.isTransaction
+  if (ownTransaction) db.exec('BEGIN')
   try {
     for (const s of states) {
       stmt.run(
@@ -821,9 +899,9 @@ export function restoreSoundStates(db: DatabaseSync, states: SoundState[]): void
         s.path
       )
     }
-    db.exec('COMMIT')
+    if (ownTransaction) db.exec('COMMIT')
   } catch (err) {
-    db.exec('ROLLBACK')
+    if (ownTransaction) db.exec('ROLLBACK')
     throw err
   }
 }

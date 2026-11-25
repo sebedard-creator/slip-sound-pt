@@ -15,13 +15,11 @@ import {
   mkdtemp,
   open,
   realpath,
-  rename,
   rm,
   stat,
-  unlink,
-  writeFile
+  unlink
 } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import {
@@ -47,6 +45,11 @@ import {
 } from '../shared/varispeed'
 import type { ProToolsWork } from './proToolsOperation'
 import { renderProToolsAudio } from './proToolsRender'
+import {
+  ProToolsTransferRegistry,
+  transferRegistryFolder,
+  type TransferMetadata
+} from './proToolsTransferRegistry'
 
 const run = promisify(execFile)
 const codecs = { 16: 'pcm_s16le', 24: 'pcm_s24le', 32: 'pcm_f32le' } as const
@@ -59,7 +62,7 @@ function identityWork(
   work: ProToolsWork,
   message: string,
   phase: 'source' | 'verify' | 'publish' = 'verify'
-) {
+): Pick<ProToolsWork, 'signal'> & { onProgress: (completed: number, total: number) => void } {
   return {
     signal: work.signal,
     onProgress: (completed: number, total: number) =>
@@ -107,7 +110,8 @@ function waveHeader(
     if (id === 'bext' && bytes >= 346) timeReference = buffer.readBigUInt64LE(body + 338)
     if (id === 'fmt ' && bytes >= 16) {
       const tag = buffer.readUInt16LE(body)
-      const extensible = tag === 0xfffe && bytes >= 40
+      const extensible = tag === 0xfffe && bytes >= 40 && buffer.readUInt16LE(body + 16) >= 22 &&
+        buffer.subarray(body + 26, body + 40).equals(Buffer.from('000000001000800000aa00389b71', 'hex'))
       const channels = buffer.readUInt16LE(body + 2)
       format = {
         channels,
@@ -309,13 +313,27 @@ async function publishSessionMedia(
 async function publishTransfer(
   stage: string,
   transfer: ProToolsTransfer,
-  metadata: Record<string, unknown>,
+  metadata: TransferMetadata,
   work: ProToolsWork,
   reuse: boolean
 ): Promise<ProToolsTransfer> {
   const stagedFiles = reuse ? [] : transfer.files.map((file) => join(stage, basename(file.path)))
   const published: string[] = []
+  const registry = await ProToolsTransferRegistry.open(transfer.folder)
   try {
+    registry.begin()
+    if (!reuse) {
+      const names = registry.candidateNames(
+        metadata.mediaKey,
+        transfer.files.length > 1 ? 'split-mono' : 'interleaved',
+        transfer.files.map(file => basename(file.path))
+      )
+      // Disk records provide names only. publishSessionMedia verifies each candidate
+      // against this fresh render, including PCM identity after PT metadata changes.
+      if (names) transfer.files.forEach((file, index) => {
+        file.path = join(dirname(file.path), names[index])
+      })
+    }
     for (const [index, file] of transfer.files.entries()) {
       work.signal?.throwIfAborted()
       if (reuse) {
@@ -334,34 +352,13 @@ async function publishTransfer(
         }
       } else await publishSessionMedia(stagedFiles[index], file, transfer, work, published)
     }
-    await writeFile(
-      join(stage, 'transfer.json'),
-      JSON.stringify(
-        {
-          schema: 2,
-          ...metadata,
-          ...transfer,
-          folder: undefined,
-          files: transfer.files.map((file) => ({
-            ...file,
-            path: relative(transfer.folder, file.path).split(sep).join('/')
-          })),
-          spot: transfer.spot && {
-            mode: 'manual-bwf',
-            unit: 'samples-since-midnight',
-            ...transfer.spot
-          }
-        },
-        null,
-        2
-      ) + '\n',
-      { flag: 'wx', flush: true }
-    )
     work.signal?.throwIfAborted()
     for (const staged of stagedFiles) await unlink(staged)
+    await rm(stage, { recursive: true })
     work.signal?.throwIfAborted()
-    // The manifest is the commit marker; Spot receives the files only after it is published.
-    await rename(stage, transfer.folder)
+    // The registry transaction is the commit marker; Spot receives files only after commit.
+    registry.record(transfer, metadata)
+    registry.commit()
     return transfer
   } catch (error) {
     const cleanup = await Promise.allSettled(published.map((path) => unlink(path)))
@@ -374,6 +371,8 @@ async function publishTransfer(
         'Session media publication failed; some uncommitted files could not be removed.'
       )
     throw error
+  } finally {
+    try { registry.rollback() } finally { registry.close() }
   }
 }
 
@@ -411,15 +410,6 @@ async function prepareTransfer(
     '-xerror',
     ...audioInputs(sourcePath, sourceGroup)
   ]
-  // A zero-duration WAV lets the same decoder report the rate, channels and
-  // layout used by the render without relying on cached catalog metadata.
-  work.report?.({ phase: 'verify', message: 'Reading the audio format…' })
-  const { stdout } = await run(
-    bin,
-    [...input, ...audioMapping(sourceGroup), '-t', '0', '-c:a', 'pcm_s24le', '-f', 'wav', 'pipe:1'],
-    { ...ffmpegOptions, signal: work.signal }
-  )
-  const info = waveHeader(stdout)
   let originalWave: ReturnType<typeof waveHeader> | undefined
   const inputFile = await open(sourcePath, 'r')
   try {
@@ -432,6 +422,36 @@ async function prepareTransfer(
     }
   } finally {
     await inputFile.close()
+  }
+  const sourceFrames =
+    originalWave &&
+    ((originalWave.format === 1 && [8, 16, 24, 32].includes(originalWave.bitDepth)) ||
+      (originalWave.format === 3 && [32, 64].includes(originalWave.bitDepth))) &&
+    originalWave.sampleRate > 0 && originalWave.channels > 0 && originalWave.channels <= 32 &&
+    originalWave.blockAlign === (originalWave.channels * originalWave.bitDepth) / 8 &&
+    originalWave.dataBytes !== undefined && originalWave.dataBytes > 0 &&
+    originalWave.dataOffset !== undefined &&
+    Number.isSafeInteger(originalWave.dataBytes) &&
+    originalWave.dataOffset + originalWave.dataBytes <= Number(source.size) &&
+    originalWave.dataBytes % originalWave.blockAlign === 0
+      ? originalWave.dataBytes / originalWave.blockAlign
+      : undefined
+  // A zero-duration WAV lets the same decoder report the rate, channels and
+  // layout used by the render without relying on cached catalog metadata.
+  // Complete PCM/float headers already provide that information. Avoid starting
+  // FFmpeg at all on a repeated verified WAV; retain the decoder for other inputs.
+  work.report?.({ phase: 'verify', message: 'Reading the audio format…' })
+  let info: Pick<WaveFormat, 'channels' | 'sampleRate' | 'channelMask'> | undefined = sourceGroup
+    ? { channels: sourceGroup.channels, sampleRate: sourceGroup.sampleRate,
+        channelMask: sourceGroup.channels === 6 ? 63 : 3 }
+    : sourceFrames !== undefined ? originalWave : undefined
+  if (!info) {
+    const { stdout } = await run(
+      bin,
+      [...input, ...audioMapping(sourceGroup), '-t', '0', '-c:a', 'pcm_s24le', '-f', 'wav', 'pipe:1'],
+      { ...ffmpegOptions, signal: work.signal }
+    )
+    info = waveHeader(stdout)
   }
   if (!info.sampleRate || !info.channels || info.channels > 32)
     throw new Error('Unsupported input channel count or rate')
@@ -458,17 +478,6 @@ async function prepareTransfer(
   if (rate === 1 && profile.sampleRate !== info.sampleRate)
     filters.push(`aresample=${profile.sampleRate}`)
   const split = profile.channels === 'split-mono' && outputChannels > 1
-  const sourceFrames =
-    originalWave &&
-    [1, 3].includes(originalWave.format) &&
-    originalWave.blockAlign > 0 &&
-    originalWave.blockAlign === (originalWave.channels * originalWave.bitDepth) / 8 &&
-    originalWave.dataBytes !== undefined &&
-    originalWave.dataOffset !== undefined &&
-    originalWave.dataOffset + originalWave.dataBytes <= Number(source.size) &&
-    originalWave.dataBytes % originalWave.blockAlign === 0
-      ? originalWave.dataBytes / originalWave.blockAlign
-      : undefined
   const copyAudio =
     !sourceGroup &&
     sourceFrames !== undefined &&
@@ -512,8 +521,8 @@ async function prepareTransfer(
   const cacheKey = JSON.stringify([await realpath(destination), mediaKey, split, names])
   const cached = preparedMedia.get(cacheKey)
   const id = randomUUID()
-  const folder = join(destination, `.slip-sound-${id}`)
-  const stage = await mkdtemp(join(destination, '.slip-transfer-'))
+  const folder = await transferRegistryFolder(destination)
+  const stage = await mkdtemp(join(folder, 'transfer-'))
   try {
     let outputFrames: number | undefined = cached?.outputFrames
     const files: ProToolsTransfer['files'] = cached ? cached.files.map((file) => ({ ...file })) : []
@@ -547,7 +556,7 @@ async function prepareTransfer(
         args.push(join(stage, name))
       }
       const renderedFrames =
-        endSample !== null && !request.preserveHandles ? endSample - startSample : sourceFrames
+        endSample !== null && !request.preserveHandles ? endSample - startSample : sourceGroup?.frames ?? sourceFrames
       const totalSeconds =
         renderedFrames === undefined
           ? undefined
@@ -687,7 +696,7 @@ export async function prepareProToolsTransfer(
   expectedSourceIdentity?: ProToolsTransfer['sourceIdentity'],
   work: ProToolsWork = {}
 ): Promise<ProToolsTransfer> {
-  // A shared file becomes reusable only after its owner has committed the manifest.
+  // A shared file becomes reusable only after its owner has committed the registry record.
   // Serialize by canonical session folder so rollback cannot remove another send's media.
   work.signal?.throwIfAborted()
   const key = await realpath(destination)

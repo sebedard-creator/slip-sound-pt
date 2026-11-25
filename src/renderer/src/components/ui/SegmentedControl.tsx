@@ -32,6 +32,7 @@ export function SegmentedControl(props: SegmentedControlProps) {
             <button
               id={props.id ? `${props.id}-item-${item.id || 'all'}` : undefined}
               type="button"
+              aria-pressed={isActive()}
               onClick={() => props.onChange(item.id)}
               class={`h-6 min-h-[24px] flex items-center gap-1.5 font-medium transition-all rounded-[2px] px-3 text-md cursor-pointer ${
                 isActive()

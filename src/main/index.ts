@@ -1,5 +1,7 @@
 import { isWebSoundPage, searchWebSounds } from './webSounds'
 import { randomUUID } from 'node:crypto'
+import { APP_NAME } from '../shared/appInfo'
+import { configureApplicationIdentity } from './appIdentity'
 import {
   app,
   shell,
@@ -11,7 +13,7 @@ import {
   nativeTheme
 } from 'electron'
 import { join, dirname, relative, sep, isAbsolute } from 'path'
-import { realpath } from 'fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { existsSync } from 'fs'
 import { serveAudioFile } from './audioProtocol'
 import { servePreviewAudio } from './previewAudio'
@@ -38,6 +40,7 @@ import {
   validateTransferTarget
 } from './proToolsTransfer'
 import { ProToolsOperation, type ProToolsWork } from './proToolsOperation'
+import { ProToolsBridge } from './proToolsBridge'
 import type { IpcMainInvokeEvent } from 'electron'
 import {
   SESSION_BIT_DEPTHS,
@@ -67,10 +70,15 @@ import type { CatalogView, ScanResult } from '../shared/catalog'
 import { getMcpEnabled, setMcpEnabled } from './prefs'
 import { exportNamedAudio } from './export'
 import { confirmLibraryRemoval } from './libraryConfirmation'
+import { readEditableMetadata, recoverMetadataEdits, saveEditableMetadata } from './metadataEditor'
+import type { MetadataSaveRequest } from '../shared/metadataEditing'
+import { MetadataBatch } from './batchMetadata'
+import type { BatchMetadataSelection, BatchMetadataStatus } from '../shared/batchMetadata'
 import { startMcpServer, McpServerHandle, McpDeps } from './mcp/server'
 import { writeMcpConnectionInfo, clearMcpConnectionInfo } from './mcp/connectionInfo'
 
 // One writer owns each local catalog and its scan lifecycle.
+configureApplicationIdentity()
 if (!app.requestSingleInstanceLock()) app.quit()
 
 protocol.registerSchemesAsPrivileged([
@@ -96,7 +104,10 @@ let mcpHandle: McpServerHandle | null = null
 let currentCatalog: OpenCatalog | null = null
 let waveformPreparation: AbortController | undefined
 let catalogBusy = false
+let metadataWriting = false
+let proToolsBridge: ProToolsBridge | undefined
 const catalogStorage = (): string => join(app.getPath('userData'), 'catalogs')
+const metadataRecoveryStorage = (): string => join(app.getPath('userData'), 'metadata-edits')
 
 async function withCatalogOperation<T>(work: () => Promise<T>): Promise<T> {
   if (catalogBusy) throw new Error('Wait for the current catalog operation to finish')
@@ -128,6 +139,16 @@ async function scanCatalog(sender: WebContents, catalog: OpenCatalog): Promise<S
 async function openFolder(folder: string, sender: WebContents): Promise<CatalogView> {
   return withCatalogOperation(async () => {
     const catalog = await activateCatalog(catalogStorage(), folder)
+    try {
+      if (await catalogOnline(catalog.source)) {
+        metadataWriting = true
+        try { await recoverMetadataEdits(catalog, metadataRecoveryStorage()) }
+        finally { metadataWriting = false }
+      }
+    } catch (error) {
+      catalog.db.close()
+      throw error
+    }
     await closeCatalogReaders()
     waveformPreparation?.abort()
     currentDb?.close()
@@ -228,13 +249,16 @@ function getMcpStatus(): {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    title: 'Slip Sound',
+    title: APP_NAME,
     width: 1280,
     height: 800,
     minWidth: 800,
     minHeight: 520,
     show: false,
     autoHideMenuBar: true,
+    // Keep native macOS controls in the existing app header without a separate title row.
+    titleBarStyle: process.platform === 'darwin' ? 'hidden' : 'default',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 12, y: 15 } : undefined,
     icon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -424,6 +448,85 @@ app.whenReady().then(() => {
     return currentCatalog ? readCatalog(currentCatalog.filename, { kind: 'count', params }) : 0
   })
 
+  ipcMain.handle('metadata:read', (_event, path: string) =>
+    withCatalogOperation(async () => {
+      if (!currentCatalog) throw new Error('Open a local library first.')
+      if (spotting) throw new Error('Wait for the Pro Tools transfer to finish.')
+      await requireCatalogMedia(path)
+      metadataWriting = true
+      try { return await readEditableMetadata(currentCatalog, metadataRecoveryStorage(), path) }
+      finally { metadataWriting = false }
+    })
+  )
+  ipcMain.handle('metadata:save', (_event, request: MetadataSaveRequest) =>
+    withCatalogOperation(async () => {
+      if (!currentCatalog) throw new Error('Open a local library first.')
+      if (spotting) throw new Error('Wait for the Pro Tools transfer to finish.')
+      metadataWriting = true
+      try { return await saveEditableMetadata(currentCatalog, metadataRecoveryStorage(), request) }
+      finally { metadataWriting = false }
+    })
+  )
+
+  const batches = new Map<string, { owner: WebContents; ready: Promise<MetadataBatch>; batch?: MetadataBatch;
+    cancelled: boolean; closing?: Promise<BatchMetadataStatus | null>; destroyed: () => void }>()
+  async function closeBatch(owner: WebContents, id: string): Promise<BatchMetadataStatus | null> {
+    const entry = batches.get(id)
+    if (!entry) return null
+    if (entry.owner !== owner) throw new Error('This metadata batch belongs to another window.')
+    if (entry.closing) return entry.closing
+    entry.cancelled = true; entry.batch?.cancel()
+    entry.closing = (async () => {
+      try { return await (await entry.ready).close() }
+      finally { batches.delete(id); owner.removeListener('destroyed', entry.destroyed) }
+    })()
+    return entry.closing
+  }
+  function batchFor(owner: WebContents, id: string): MetadataBatch {
+    const entry = batches.get(id)
+    if (!entry || entry.owner !== owner || !entry.batch || entry.cancelled)
+      throw new Error('This metadata batch is no longer available.')
+    return entry.batch
+  }
+  async function withMetadataBatch<T>(work: (catalog: OpenCatalog) => Promise<T>): Promise<T> {
+    return withCatalogOperation(async () => {
+      if (!currentCatalog) throw new Error('Open a local library first.')
+      if (spotting) throw new Error('Wait for the Pro Tools transfer to finish.')
+      metadataWriting = true
+      try { return await work(currentCatalog) } finally { metadataWriting = false }
+    })
+  }
+  ipcMain.handle('metadata-batch:create', (event, id: string, selection: BatchMetadataSelection) =>
+    withMetadataBatch(async catalog => {
+      if (!selection || !Array.isArray(selection.ids)) throw new Error('Choose a library selection.')
+      if (batches.size) throw new Error('Close the current batch editor first.')
+      const report = (status: BatchMetadataStatus): void => {
+        if (!event.sender.isDestroyed()) event.sender.send('metadata-batch:progress', status)
+      }
+      const entry = { owner: event.sender,
+        ready: MetadataBatch.create(id, catalog, join(app.getPath('userData'), 'metadata-batches'), metadataRecoveryStorage(), report),
+        cancelled: false, batch: undefined as MetadataBatch | undefined,
+        destroyed: (): void => { void closeBatch(event.sender, id).catch(console.error) } }
+      batches.set(id, entry)
+      event.sender.once('destroyed', entry.destroyed)
+      try {
+        const batch = entry.batch = await entry.ready
+        if (entry.cancelled || event.sender.isDestroyed()) return { ...batch.status(), phase: 'stopped', message: 'Cancelled.' }
+        return await batch.prepare(catalog, selection.ids, selection.sortBy, selection.sortDir)
+      } catch (error) { await closeBatch(event.sender, id).catch(console.error); throw error }
+    })
+  )
+  ipcMain.handle('metadata-batch:preview', (event, id: string, operations: unknown) =>
+    withMetadataBatch(catalog => batchFor(event.sender, id).preview(catalog, operations)))
+  ipcMain.handle('metadata-batch:page', (event, id: string, offset: number, filter: 'all' | 'changed' | 'errors') =>
+    batchFor(event.sender, id).page(offset, filter))
+  ipcMain.handle('metadata-batch:save', (event, id: string) =>
+    withMetadataBatch(catalog => batchFor(event.sender, id).save(catalog, (oldPath, row) => {
+      if (spottedPaths.delete(oldPath)) spottedPaths.add(row.path)
+    })))
+  ipcMain.handle('metadata-batch:stop', (event, id: string) => batchFor(event.sender, id).cancel())
+  ipcMain.handle('metadata-batch:close', (event, id: string) => closeBatch(event.sender, id))
+
   ipcMain.handle('waveform:peaks', async (_e, path: string, resolution?: WaveformResolution) => {
     await requireCatalogMedia(path)
     return getWaveformPeaks(path, resolution)
@@ -439,7 +542,7 @@ app.whenReady().then(() => {
     let done = 0
     let failed = 0
     let lastId = 0
-    const notify = (total: number) => {
+    const notify = (total: number): void => {
       if (!event.sender.isDestroyed())
         event.sender.send('waveform:preparation-progress', { done, total, failed })
     }
@@ -569,6 +672,7 @@ app.whenReady().then(() => {
   const helperAvailable = (): boolean =>
     process.platform === 'darwin' &&
     Boolean(spotHelper && isAbsolute(spotHelper) && existsSync(spotHelper))
+  const targetTickets = new Map<number, { target: ProToolsTarget; capturedAt: number; elapsedMs: number }>()
 
   async function spotAvailable(): Promise<boolean> {
     if (!helperAvailable()) return false
@@ -588,34 +692,9 @@ app.whenReady().then(() => {
     ProToolsPlacement & { target?: ProToolsTarget; sessionPath?: string; directSpot?: boolean }
   > {
     if (!spotHelper || !helperAvailable())
-      throw new Error('Launch Slip Sound with the local Pro Tools helper.')
-    const task = runSpotHelper(process.execPath, [spotHelper, ...args], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      timeout,
-      maxBuffer: 4 * 1024 * 1024
-    })
-    let pending = ''
-    if (work)
-      task.child.stderr?.on('data', (chunk: Buffer) => {
-        pending = (pending + chunk.toString()).slice(-65536)
-        for (;;) {
-          const end = pending.indexOf('\n')
-          if (end < 0) break
-          const line = pending.slice(0, end)
-          pending = pending.slice(end + 1)
-          if (line.startsWith('SLIP_SOUND_PROGRESS ')) {
-            try {
-              const update = JSON.parse(line.slice(20))
-              if (['verify', 'place'].includes(update.phase) && typeof update.message === 'string')
-                work.report?.(update)
-            } catch {
-              /* Keep ordinary helper errors separate from progress messages. */
-            }
-          }
-        }
-      })
-    const { stdout } = await task
-    return JSON.parse(stdout)
+      throw new Error(`Launch ${APP_NAME} with the local Pro Tools helper.`)
+    proToolsBridge ??= new ProToolsBridge(process.execPath, spotHelper)
+    return proToolsBridge.call(args, timeout, work)
   }
 
   async function readSpotTarget(): Promise<ProToolsTarget> {
@@ -631,19 +710,12 @@ app.whenReady().then(() => {
     return target
   }
 
-  async function sessionAudioFiles(expectedSessionPath?: string): Promise<string | undefined> {
+  async function readSessionPath(): Promise<string | undefined> {
     if (!helperAvailable()) return
     const result = await callSpotHelper(['--session-path'], 4_000).catch(() => undefined)
     const openPath = result?.sessionPath
     if (typeof openPath !== 'string' || !isAbsolute(openPath)) return
-    if (expectedSessionPath) {
-      const [expected, actual] = await Promise.all(
-        [expectedSessionPath, openPath].map((path) => realpath(path))
-      )
-      if (expected.normalize('NFC') !== actual.normalize('NFC'))
-        throw new Error('The active Pro Tools session changed. Refresh before sending.')
-    }
-    return getSessionAudioFolder(openPath)
+    return openPath
   }
 
   function placeTransfer(
@@ -682,16 +754,43 @@ app.whenReady().then(() => {
 
   ipcMain.handle('protools:spot-available', spotAvailable)
   ipcMain.handle('sounds:spotted-paths', () => Array.from(spottedPaths))
-  ipcMain.handle('protools:spot-target', readSpotTarget)
+  ipcMain.handle('protools:spot-target', async event => {
+    const started = performance.now()
+    const target = await readSpotTarget()
+    targetTickets.set(event.sender.id, { target, capturedAt: performance.now(), elapsedMs: performance.now() - started })
+    return target
+  })
+  ipcMain.handle('protools:session-path', async () => (await readSessionPath()) ?? null)
   ipcMain.handle(
     'protools:quick-spot',
     async (event, input: QuickSpotRequest, token: string, operationId?: string) => {
       if (spotting) throw new Error('A Pro Tools transfer is already in progress.')
+      if (metadataWriting) throw new Error('Wait for metadata saving to finish.')
       const operation = beginTransferOperation(event, operationId)
       spotting = true
+      const started = performance.now()
+      let checkpoint = started
+      let initialTargetMs = 0
+      let outcome = 'failed'
+      const timings: Record<string, number> = {}
+      const measure = (phase: string): void => {
+        const now = performance.now()
+        timings[phase] = Math.round(now - checkpoint)
+        checkpoint = now
+      }
       let finishPopularity: ((result?: ProToolsPlacement) => void) | undefined
       try {
-        const target = await readSpotTarget()
+        // The renderer just requested this exact server-owned capture. Consume it
+        // once instead of recapturing the same target in a second helper request.
+        // Old/replayed tickets fall back to a fresh lookup. Placement still checks
+        // the complete target again, including after native automation consent.
+        const ticket = targetTickets.get(event.sender.id)
+        targetTickets.delete(event.sender.id)
+        const reuseTarget = ticket && ticket.target.token === token && performance.now() - ticket.capturedAt <= 1000
+        initialTargetMs = ticket?.elapsedMs ?? 0
+        const target = reuseTarget ? ticket.target : await readSpotTarget()
+        measure('targetMs')
+        timings.targetMs += Math.round(initialTargetMs)
         operation.signal.throwIfAborted()
         if (!target.name || !target.position || !target.channels || token !== target.token) {
           throw new Error('The Pro Tools target changed. Refresh the target before placing.')
@@ -701,7 +800,7 @@ app.whenReady().then(() => {
           region: input.region,
           varispeed: input.varispeed,
           sumToMono: input.sumToMono,
-          preserveHandles: true,
+          preserveHandles: input.preserveHandles === undefined ? true : input.preserveHandles,
           profile: {
             sampleRate: target.sampleRate,
             bitDepth: target.bitDepth,
@@ -715,13 +814,19 @@ app.whenReady().then(() => {
         request.expectedChannels = sound.channels ?? undefined
         finishPopularity = popularityRecorder(catalog.filename, sound.id)
         await requireCatalogMedia(request.sourcePath)
-        const destination = await sessionAudioFiles(target.sessionPath)
+        measure('validationMs')
+        // GetSessionPath was already part of the captured target. The handoff
+        // validates that session again before any Pro Tools placement.
+        const destination = target.sessionPath ? await getSessionAudioFolder(target.sessionPath) : undefined
         if (!destination) throw new Error('Open and save a Pro Tools session before sending media.')
+        measure('destinationMs')
         const transfer = await prepareProToolsTransfer(request, destination, undefined, operation)
         validateTransferTarget(transfer, target.channels)
+        measure('preparationMs')
         operation.handoff()
         try {
-          const result = await placeTransfer(transfer, token, operation)
+          const result = await placeTransfer(transfer, token, operation).finally(() => measure('handoffMs'))
+          outcome = isConfirmedPlacement(result) ? 'confirmed' : result.retryable ? 'rejected' : 'unknown'
           if (isConfirmedPlacement(result)) {
             spottedPaths.add(sound.path)
             try {
@@ -737,20 +842,31 @@ app.whenReady().then(() => {
               timeout: 5000
             }).catch((error) => console.warn('Could not bring Pro Tools to the foreground', error))
           }
+          measure('focusMs')
           return result
         } catch {
+          outcome = 'unknown'
           return {
             error: 'Placement status unknown. Check the Pro Tools Clip List and timeline.',
             retryable: false
           }
         }
       } catch (error) {
-        if (operation.isCancellation(error)) return { cancelled: true, retryable: true }
+        if (operation.isCancellation(error)) {
+          outcome = 'cancelled'
+          return { cancelled: true, retryable: true }
+        }
         throw error
       } finally {
         finishPopularity?.()
         spotting = false
         finishTransferOperation(operation)
+        // One small diagnostic file, overwritten after each Spot and never stored
+        // with media identities. This I/O is outside the placement's critical path.
+        void writeFile(join(app.getPath('userData'), 'last-spot-timing.json'), JSON.stringify({
+          recordedAt: new Date().toISOString(), outcome, ...timings,
+          totalMs: Math.round(performance.now() - started + initialTargetMs)
+        }, null, 2)).catch(error => console.warn('Could not write Spot timings:', error))
       }
     }
   )
@@ -795,6 +911,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  proToolsBridge?.close()
   void closeCatalogReaders().catch((error) =>
     console.warn('Could not close library readers', error)
   )

@@ -1,4 +1,4 @@
-// MCP (Model Context Protocol) server for SlipSound.
+// MCP (Model Context Protocol) server for Slip Sound PT.
 //
 // Exposes the sound library to external AI hosts (Claude Desktop, Cursor,
 // VS Code, etc.) as an MCP Server over local Streamable HTTP, per Pattern 1
@@ -16,6 +16,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod'
 import { isAbsolute, join } from 'path'
 import { MIN_VARISPEED, MAX_VARISPEED } from '../../shared/varispeed'
+import { APP_NAME, APP_VERSION } from '../../shared/appInfo'
 
 export interface McpSoundRow {
   id: number
@@ -85,14 +86,14 @@ export interface McpServerHandle {
 const HOST = '127.0.0.1'
 
 function buildMcpServer(deps: McpDeps): McpServer {
-  const server = new McpServer({ name: 'slip-sound', version: '1.0.0' })
+  const server = new McpServer({ name: APP_NAME, version: APP_VERSION })
 
   server.registerTool(
     'search_sounds',
     {
       title: 'Search for sound files',
       description:
-        'Searches the currently open SlipSound library for audio files. This is the primary way to find ' +
+        'Searches the currently open Slip Sound PT library for audio files. This is the primary way to find ' +
         'sound files — pass `query` to match indexed Description, Category, Library, Source, filenames and folders (per-word prefix, e.g. "expl" ' +
         'matches "explosion_01.wav"), and/or narrow by category, subcategory or channel count. ' +
         'Leave `query` empty to just filter/browse. Returns each match\'s absolute path, filename, ' +
@@ -121,7 +122,7 @@ function buildMcpServer(deps: McpDeps): McpServer {
     async (params) => {
       if (!deps.getLibrary()) {
         return {
-          content: [{ type: 'text', text: 'No library is currently open in SlipSound.' }],
+          content: [{ type: 'text', text: 'No library is currently open in Slip Sound PT.' }],
           isError: true
         }
       }
@@ -158,7 +159,7 @@ function buildMcpServer(deps: McpDeps): McpServer {
     async ({ page, pageSize }) => {
       if (!deps.getLibrary()) {
         return {
-          content: [{ type: 'text', text: 'No library is currently open in SlipSound.' }],
+          content: [{ type: 'text', text: 'No library is currently open in Slip Sound PT.' }],
           isError: true
         }
       }
@@ -186,7 +187,7 @@ function buildMcpServer(deps: McpDeps): McpServer {
     {
       title: 'Open a sound library folder',
       description:
-        'Opens (or switches to) a SlipSound library at the given absolute folder path. Creates a new ' +
+        'Opens (or switches to) a Slip Sound PT library at the given absolute folder path. Creates a new ' +
         'index and reads embedded file metadata if this folder has never been opened before ' +
         '(can take a while on large folders). Also updates the desktop app\'s UI if it is open.',
       inputSchema: {
@@ -210,7 +211,7 @@ function buildMcpServer(deps: McpDeps): McpServer {
     'get_recent_libraries',
     {
       title: 'Get recently opened libraries',
-      description: 'Returns SlipSound folders opened previously, most recent first — useful for picking one to open_library.'
+      description: 'Returns Slip Sound PT folders opened previously, most recent first — useful for picking one to open_library.'
     },
     async () => {
       return { content: [{ type: 'text', text: JSON.stringify(deps.getRecentLibraries(), null, 2) }] }
@@ -239,7 +240,7 @@ function buildMcpServer(deps: McpDeps): McpServer {
     'get_library_status',
     {
       title: 'Get current library status',
-      description: 'Returns the folder path and total sound count of the currently open SlipSound library, or null if none is open.'
+      description: 'Returns the folder path and total sound count of the currently open Slip Sound PT library, or null if none is open.'
     },
     async () => {
       const lib = deps.getLibrary()

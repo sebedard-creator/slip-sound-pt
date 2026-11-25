@@ -2,7 +2,7 @@
 
 ## Repository
 
-- Use only the public repository `https://github.com/sebedard-creator/slip-sound-seb` for future development commits and pushes.
+- Use only the public repository `https://github.com/sebedard-creator/slip-sound-pt` for future development commits and pushes.
 - Treat the private backup and upstream repositories as read-only. Never publish changes to them.
 
 ## Explicit commit authorization

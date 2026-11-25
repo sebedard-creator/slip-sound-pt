@@ -34,7 +34,8 @@ jobs:
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
           trap 'hdiutil detach "$mount"' EXIT
           version=$(node -p 'require("./package.json").version')
-          actual=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mount/Slip Sound Beta.app/Contents/Info.plist")
+          product=$(node -p 'require("./package.json").productName')
+          actual=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mount/$product.app/Contents/Info.plist")
           test "$actual" = "$version"
           npm ci --ignore-scripts --no-audit --no-fund
           node --test build/beta/test-verify-release.cjs

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.0 — 2026-11-25 — Slip Sound PT
+
+Complete feature parity with Soundminer for the maintainer's sound-library and Pro Tools workflow.
+
+- Renamed the application, native executable, installer, window titles, help and integrations to **Slip Sound PT**. Version 1.1.0 is visible in Quick Help and Settings.
+- Retained existing profile directories, catalog IDs, Popularity, preferences, browser storage and macOS bundle identity. The existing-build updater accepts both the former Beta bundle and the new application name.
+- Added WAV/BWF single and batch metadata editing, preview-before-save tools, split-safe filename renaming and index updates that preserve file IDs and Popularity.
+- Added Export as Region: preserve full handles or create selection-only media with a distinct verified identity.
+- Consolidated transfer records in one indexed `.slip-sound/transfers.sqlite` registry and corrected grouped minus exclusions in boolean search.
+- Reduced fixed Spot overhead with a persistent PTSL helper, concurrent target inspection and decoder-free repeat preparation for verified WAVs and split sets. Added per-stage timing diagnostics.
+- Added ⌘B / Ctrl+B, vertical waveform display gain, compact native macOS window controls, a draggable toolbar and muted control colors. Spotted sounds use bold, brighter text.
+- Updated Quick Help to cover current search, metadata, audition and Pro Tools workflows.
+
 ## 1.0.1 — 2026-11-20 — Personal Soundminer workflow beta
 
 This beta reaches feature parity with the maintainer's personal Soundminer workflow: local-library search, multichannel audition and direct placement into Pro Tools.

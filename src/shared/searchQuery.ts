@@ -26,6 +26,13 @@ export function ftsQuery(raw: string | undefined): string | null {
       position++
       continue
     }
+    // A minus at a token boundary is the same exclusion as NOT. Hyphens
+    // inside a bare word (sports-car) remain searchable word separators.
+    if (character === '-') {
+      tokens.push({ kind: 'not' })
+      position++
+      continue
+    }
     if ('(),'.includes(character)) {
       tokens.push({ kind: character === '(' ? 'open' : character === ')' ? 'close' : 'or' })
       position++
@@ -55,7 +62,11 @@ export function ftsQuery(raw: string | undefined): string | null {
       continue
     }
     const start = position
-    while (position < text.length && !/[\s(),"]/u.test(text[position])) position++
+    while (position < text.length && !/[\s(),"]/u.test(text[position])) {
+      // Parenthesized/quoted exclusions also work without a separating space.
+      if (text[position] === '-' && ['(', '"'].includes(text[position + 1])) break
+      position++
+    }
     const value = text.slice(start, position)
     if (value === 'and' || value === 'or' || value === 'not') {
       tokens.push({ kind: value })

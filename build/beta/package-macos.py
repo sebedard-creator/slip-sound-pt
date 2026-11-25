@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage Slip Sound Beta using the local Electron runtime and the matching FFmpeg build."""
+"""Stage Slip Sound PT using the local Electron runtime and the matching FFmpeg build."""
 import argparse
 import json
 import plistlib
@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULES = ROOT / "node_modules"
 ELECTRON = MODULES / "electron" / "dist"
 HELPER = ROOT / "ptsl-local" / "spot.cjs"
+APP_NAME = json.loads((ROOT / "package.json").read_text())["productName"]
+BUNDLE_ID = "org.slipsound.beta"  # Stable identity retains existing macOS permissions.
 
 
 def verify_monterey_binary(binary):
@@ -56,7 +58,7 @@ def copy_dependencies(stage, package):
 
 def stage_app(output, compiled):
     output.mkdir(parents=True, exist_ok=True)
-    app = output / "Slip Sound Beta.app"
+    app = output / f"{APP_NAME}.app"
     if app.exists():
         raise RuntimeError(f"Output already exists: {app}")
     shutil.copytree(ELECTRON / "Electron.app", app, symlinks=True)
@@ -65,18 +67,18 @@ def stage_app(output, compiled):
     plist = contents / "Info.plist"
     info = plistlib.loads(plist.read_bytes())
     info.update(
-        CFBundleIdentifier="org.slipsound.beta",
-        CFBundleName="Slip Sound Beta",
-        CFBundleDisplayName="Slip Sound Beta",
-        CFBundleExecutable="Slip Sound Beta",
+        CFBundleIdentifier=BUNDLE_ID,
+        CFBundleName=APP_NAME,
+        CFBundleDisplayName=APP_NAME,
+        CFBundleExecutable=APP_NAME,
         CFBundleIconFile="slip-sound.icns",
         LSMinimumSystemVersion="12.0",
-        NSDocumentsFolderUsageDescription="Slip Sound opens sound catalogs and exports audio.",
-        NSDownloadsFolderUsageDescription="Slip Sound opens sound catalogs and exports audio.",
-        NSAppleEventsUsageDescription="Slip Sound sends prepared audio to the selected track and edit insertion in Pro Tools.",
+        NSDocumentsFolderUsageDescription=f"{APP_NAME} opens local sound libraries.",
+        NSDownloadsFolderUsageDescription=f"{APP_NAME} opens local sound libraries.",
+        NSAppleEventsUsageDescription=f"{APP_NAME} sends prepared audio to the selected track and edit insertion in Pro Tools.",
     )
     plist.write_bytes(plistlib.dumps(info))
-    (contents / "MacOS" / "Electron").rename(contents / "MacOS" / "Slip Sound Beta")
+    (contents / "MacOS" / "Electron").rename(contents / "MacOS" / APP_NAME)
     (resources / "default_app.asar").unlink(missing_ok=True)
     shutil.copy2(ROOT / "build" / "icon.icns", resources / "slip-sound.icns")
     shutil.copy2(HELPER, resources / "pro-tools-spot.cjs")
@@ -85,19 +87,48 @@ def stage_app(output, compiled):
     for name in ("LICENSE", "LICENSES.chromium.html"):
         shutil.copy2(ELECTRON / name, resources / f"Electron-{name}")
 
-    pack_application(app, compiled)
-    return app
+    return pack_application(app, compiled)
+
+
+def update_app_identity(app, package):
+    """Rename a staged legacy bundle, retaining its identity and refusing collisions."""
+    plist = app / "Contents" / "Info.plist"
+    info = plistlib.loads(plist.read_bytes())
+    if info.get("CFBundleIdentifier") != BUNDLE_ID:
+        raise RuntimeError("The staged application has an unexpected bundle identifier")
+    renamed = app.with_name(f"{APP_NAME}.app")
+    if renamed != app and renamed.exists():
+        raise RuntimeError(f"The renamed application already exists: {renamed}")
+    executable = info.get("CFBundleExecutable")
+    if executable not in ("Slip Sound Beta", APP_NAME):
+        raise RuntimeError("The staged application has an unexpected executable")
+    previous = app / "Contents" / "MacOS" / executable
+    current = previous.with_name(APP_NAME)
+    if not previous.is_file() or (current != previous and current.exists()):
+        raise RuntimeError("The staged application executable is missing or conflicts with its new name")
+    if previous != current:
+        previous.rename(current)
+    info.update(CFBundleName=APP_NAME, CFBundleDisplayName=APP_NAME, CFBundleExecutable=APP_NAME,
+                CFBundleShortVersionString=package["version"], CFBundleVersion=package["version"],
+                NSDocumentsFolderUsageDescription=f"{APP_NAME} opens local sound libraries.",
+                NSDownloadsFolderUsageDescription=f"{APP_NAME} opens local sound libraries.",
+                NSAppleEventsUsageDescription=f"{APP_NAME} sends prepared audio to the selected track and edit insertion in Pro Tools.")
+    plist.write_bytes(plistlib.dumps(info))
+    if renamed != app:
+        app.rename(renamed)
+    return renamed
 
 
 def pack_application(app, compiled):
+    package = json.loads((ROOT / "package.json").read_text())
+    app = update_app_identity(app, package)
     resources = app / "Contents" / "Resources"
     with tempfile.TemporaryDirectory(dir=app.parent) as temporary:
         stage = Path(temporary)
         shutil.copytree(compiled, stage / "out")
         shutil.copytree(ROOT / "resources", stage / "resources")
-        package = json.loads((ROOT / "package.json").read_text())
         copy_dependencies(stage, package)
-        package.update(name="slip-sound-beta", productName="Slip Sound Beta")
+        package.update(name="slip-sound-beta")  # Keep the internal package identifier stable.
         (stage / "package.json").write_text(json.dumps(package))
         archive = resources / "app.asar.partial"
         subprocess.run([str(MODULES / ".bin" / "asar"), "pack", str(stage), str(archive)],
@@ -107,13 +138,14 @@ def pack_application(app, compiled):
         info = plistlib.loads(plist.read_bytes())
         info.update(CFBundleShortVersionString=package["version"], CFBundleVersion=package["version"])
         plist.write_bytes(plistlib.dumps(info))
+    return app
 
 
 def finalize_app(app, ffmpeg):
     resources = app / "Contents" / "Resources"
     shutil.copy2(ROOT / "ptsl-local/media-identity.cjs", resources / "media-identity.cjs")
     verify_monterey_binary(ffmpeg)
-    verify_monterey_binary(app / "Contents/MacOS/Slip Sound Beta")
+    verify_monterey_binary(app / "Contents" / "MacOS" / APP_NAME)
     verify_monterey_binary(app / "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework")
     libraries = subprocess.check_output(["otool", "-L", str(ffmpeg)], text=True).splitlines()[1:]
     if any(not line.strip().startswith(("/usr/lib/", "/System/Library/")) for line in libraries if line.strip()):

@@ -9,6 +9,8 @@ import type {
 } from '../shared/proTools'
 import type { CatalogEntry, CatalogView, MediaMetadata, ScanResult } from '../shared/catalog'
 import type { WaveformPeaks, WaveformResolution } from '../shared/waveform'
+import type { MetadataSaveRequest, MetadataSnapshot } from '../shared/metadataEditing'
+import type { BatchMetadataSelection, BatchMetadataStatus, BatchMetadataPage, BatchOperation } from '../shared/batchMetadata'
 
 export type { CatalogView }
 
@@ -131,6 +133,22 @@ const api = {
     ipcRenderer.invoke('sounds:selection-page', params, afterId),
   count: (params: SearchParams): Promise<number> => ipcRenderer.invoke('sounds:count', params),
   getCategoryFacets: (): Promise<CategoryFacet[]> => ipcRenderer.invoke('sounds:category-facets'),
+  readMetadata: (path: string): Promise<MetadataSnapshot> => ipcRenderer.invoke('metadata:read', path),
+  saveMetadata: (request: MetadataSaveRequest): Promise<SoundRow> => ipcRenderer.invoke('metadata:save', request),
+  createMetadataBatch: (id: string, selection: BatchMetadataSelection): Promise<BatchMetadataStatus> =>
+    ipcRenderer.invoke('metadata-batch:create', id, selection),
+  previewMetadataBatch: (id: string, operations: BatchOperation[]): Promise<BatchMetadataStatus> =>
+    ipcRenderer.invoke('metadata-batch:preview', id, operations),
+  metadataBatchPage: (id: string, offset: number, filter: 'all' | 'changed' | 'errors'): Promise<BatchMetadataPage> =>
+    ipcRenderer.invoke('metadata-batch:page', id, offset, filter),
+  saveMetadataBatch: (id: string): Promise<BatchMetadataStatus> => ipcRenderer.invoke('metadata-batch:save', id),
+  stopMetadataBatch: (id: string): Promise<void> => ipcRenderer.invoke('metadata-batch:stop', id),
+  closeMetadataBatch: (id: string): Promise<BatchMetadataStatus | null> => ipcRenderer.invoke('metadata-batch:close', id),
+  onMetadataBatchProgress: (callback: (status: BatchMetadataStatus) => void): (() => void) => {
+    const listener = (_event: unknown, status: BatchMetadataStatus): void => callback(status)
+    ipcRenderer.on('metadata-batch:progress', listener)
+    return () => ipcRenderer.removeListener('metadata-batch:progress', listener)
+  },
   // Waveform overview (max amplitude per bucket), computed and cached by the main process.
   getWaveformPeaks: (path: string, resolution?: WaveformResolution): Promise<WaveformPeaks> =>
     ipcRenderer.invoke('waveform:peaks', path, resolution),
@@ -173,6 +191,7 @@ const api = {
     return `sound-file://local/${encoded}`
   },
   proToolsSpotAvailable: (): Promise<boolean> => ipcRenderer.invoke('protools:spot-available'),
+  proToolsSessionPath: (): Promise<string | null> => ipcRenderer.invoke('protools:session-path'),
   proToolsSpotTarget: (): Promise<ProToolsTarget> => ipcRenderer.invoke('protools:spot-target'),
   quickSpotProTools: (
     request: QuickSpotRequest,

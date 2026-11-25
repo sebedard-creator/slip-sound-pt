@@ -115,6 +115,58 @@ it('supports NOT exclusions after a positive term or group', () => {
   expect(found('"or" "and" "not"')).toEqual([18])
 })
 
+it.each([
+  ['outdoor -car', [6, 14]],
+  ['outdoor -car*', [6, 14]],
+  ['outdoor-(car)', [6, 14]],
+  ['outdoor-"car"', [6, 14]],
+  ['outdoor AND -car', [6, 14]],
+  ['outdoor -car -idle', [14]],
+  ['(outdoor, exterior)-truck', [1, 6, 14, 15, 17]],
+  ['(outdoor OR exterior) passby - (car, truck)', [14, 15, 17]],
+  ['(outdoor -car) OR (exterior -truck)', [6, 14, 15, 17]],
+  ['outdoor -(car -truck)', [6, 14]],
+  ['by -"pass by"', [10, 11, 12]],
+  ['by -"pass by"*', [10, 11]],
+  ['by -(pass by)', []],
+  ['"-outdoor" passby', [1, 14]]
+] as [string, number[]][])('excludes words, prefixes, phrases and nested groups with minus: %s', (query, expected) => {
+  expect(found(query)).toEqual(expected)
+  expect(countMatchingSounds(db, { query })).toBe(expected.length)
+})
+
+it('applies chained negative groups to the room-tone search without excluding either word alone', () => {
+  const descriptions = [
+    'room tone small calm',
+    'rt light wind',
+    'roomtone quiet hum',
+    'room tone soft buzz',
+    'roomtone light hum',
+    'rt light buzz',
+    'rt light hum buzz',
+    'room tone hum light',
+    'roomtone light distant hum',
+    'roomtone quiet muffled',
+    'rt quiet muted',
+    'roomtone small soft humming',
+    'unrelated quiet light',
+    'rt loud hum',
+    'small light hum',
+    'art light',
+    'roomtone lightweight buzzing'
+  ]
+  insertSounds(db, descriptions.map((description, index) => entry(100 + index, description)))
+  const positive = '("rt", room tone, roomtone) (small, light, little, quiet, muff*, muted, soft, silen*, short, petit, calm*)'
+  const query = positive + ' -(light hum) -(light buzz)'
+  const expected = [100, 101, 102, 103, 109, 110, 111]
+  expect(found(positive)).toEqual([100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 116])
+  expect(found(query)).toEqual(expected)
+  expect(found(positive + ' NOT (light hum) NOT (light buzz)')).toEqual(expected)
+  expect(countMatchingSounds(db, { query })).toBe(expected.length)
+  expect(searchTablePage(db, { query, offset: 2, limit: 3 }).map(row => row.duration)).toEqual(expected.slice(2, 5))
+  expect(searchSelectionPage(db, { query }).map(row => row.duration)).toEqual(expected)
+})
+
 it('preserves punctuation-separated words, unordered bare terms and punctuation-only no-search behavior', () => {
   expect(found('sports-car')).toEqual([9])
   expect(found('car sports')).toEqual([9])
@@ -154,6 +206,11 @@ it.each([
   ['outdoor,,passby', 'Add a search word'],
   ['NOT outdoor', 'before NOT'],
   ['outdoor AND NOT', 'Add a search word'],
+  ['outdoor -', 'Add a search word'],
+  ['outdoor -()', 'inside the parentheses'],
+  ['outdoor -(car', 'Close the search group'],
+  ['-outdoor', 'before NOT'],
+  ['outdoor --car', 'before NOT'],
   ['() outdoor', 'inside the parentheses'],
   ['out*door', 'Use * only'],
   ['*outdoor', 'Use * only'],
@@ -167,7 +224,7 @@ it('bounds query length, word count and nesting without accepting native FTS or 
   expect(() => ftsQuery('w'.repeat(4097))).toThrow('too long')
   expect(() => ftsQuery(Array(129).fill('wind').join(' '))).toThrow('too many words')
   expect(() => ftsQuery('('.repeat(17) + 'wind' + ')'.repeat(17))).toThrow('nested too deeply')
-  expect(found('wind; DROP TABLE sounds --')).toEqual([])
+  expect(() => found('wind; DROP TABLE sounds --')).toThrow('before NOT')
   expect(found('filename:outdoor')).toEqual([])
   expect(found('NEAR(outdoor)')).toEqual([])
   expect(countMatchingSounds(db, { query: '' })).toBe(19)

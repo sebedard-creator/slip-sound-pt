@@ -75,7 +75,7 @@ export default function WebSoundSearch(props: { active: boolean }) {
   }
 
   return (
-    <section aria-label="Free Web" class="flex flex-1 min-h-0 flex-col gap-3 p-4 overflow-auto">
+    <section aria-label="Internet" class="flex flex-1 min-h-0 flex-col gap-3 p-4 overflow-auto">
       <form class="flex flex-wrap items-center gap-3" onSubmit={event => {
         event.preventDefault()
         void search(1)

@@ -14,6 +14,9 @@ type Result = ProToolsPlacement & {
   target?: ProToolsTarget
 }
 interface Scenario {
+  serve?: string[][]
+  delayedReads?: boolean
+  failFirstRead?: boolean
   wrongIdentity?: 'first' | 'always'
   wrongDestination?: boolean
   monoTarget?: boolean
@@ -89,6 +92,9 @@ async function runHelper(version: string | null, args: string[], options: Scenar
   connected: boolean
   copies: string[]
   progress: ProToolsProgressUpdate[]
+  connections: number
+  concurrentReads: number
+  replies: { id: number; result: Result }[]
 }> {
   const output: string[] = []
   const requests: Request[] = []
@@ -99,6 +105,10 @@ async function runHelper(version: string | null, args: string[], options: Scenar
   const exited = new Error('helper exited')
   const legacy = /^(?:20)?24\.3/.test(version ?? '')
   let connected = false
+  let connections = 0
+  let pendingReads = 0
+  let concurrentReads = 0
+  let failedRead = false
   let authorized = false
   let sent = 0
   const frameIndex = args[0] === '--stack' ? 7 : 6
@@ -107,7 +117,7 @@ async function runHelper(version: string | null, args: string[], options: Scenar
   const regionEnd = Number(args[frameIndex + 2] ?? fullFrames)
   const fillLength = Number(options.selectionEnd ?? 900) - 900
   const end = String(900 + Math.min(regionEnd - regionStart, fillLength > 0 ? fillLength : Infinity))
-  const reply = (command: number): object => {
+  const reply = (command: number, request: Request): object => {
     switch (command) {
       case 13: return {}
       case 70: return { session_id: 'test-session' }
@@ -132,7 +142,7 @@ async function runHelper(version: string | null, args: string[], options: Scenar
       } }
       case 59: return { current_setting: options.playing ? 'TS_TransportPlaying' : 'TS_TransportStopped' }
       case 3: {
-        if (legacy && !requests.at(-1)?.body.pagination_request) throw new Error('pagination_request')
+        if (legacy && !request.body.pagination_request) throw new Error('pagination_request')
         return { track_list: Array.from({ length: options.selectedCount ?? (options.implicitTrack ? 2 : 1) }, (_, index) => ({
         id: (authorized && options.targetChanged === 'track') || (sent > 0 && options.changedAfterChannel === 'track') ? 'other-track' : 'track-' + index, name: 'FX ' + (index + 1),
         type: legacy ? 'TT_Audio' : 'TType_Audio',
@@ -141,12 +151,12 @@ async function runHelper(version: string | null, args: string[], options: Scenar
       })) }
       }
       case 123: {
-        const input = (requests.at(-1)!.body.file_list as string[])[0]
+        const input = (request.body.file_list as string[])[0]
         const imports = requests.filter(request => request.command === 123).length
         const wrong = options.wrongIdentity === 'always' || (options.wrongIdentity === 'first' && imports === 1)
         const path = options.wrongDestination ? '/Other Session/Audio Files/wrong.wav' : wrong
           ? '/Sessions/Film/Audio Files/' + (input.startsWith('/tmp/') ? posix.basename(input) : 'old-media.wav')
-          : requests.at(-1)?.body.audio_operations === 'AOperations_AddAudio' ? input : '/Sessions/Film/Audio Files/copied.wav'
+          : request.body.audio_operations === 'AOperations_AddAudio' ? input : '/Sessions/Film/Audio Files/copied.wav'
         if (wrong) wrongPaths.add(path)
         return { file_list: [{ destination_file_list: [{file_id: 'media-' + sent,
           file_path: path, clip_id_list: options.monoTarget ? ['channel-' + sent] : ['left', 'right']}]}] }
@@ -159,16 +169,23 @@ async function runHelper(version: string | null, args: string[], options: Scenar
   const context = {
     Buffer,
     __dirname: '/helpers',
-    process: { argv: ['node', 'spot.cjs', ...args], env: {}, exit: () => { throw exited },
+    process: { argv: ['node', 'spot.cjs', ...(options.serve ? ['--serve'] : args)], env: {}, exit: () => { throw exited },
+      stdout: { write: (line: string) => output.push(line) },
       stderr: { write: (line: string) => {
         expect(line.startsWith('SLIP_SOUND_PROGRESS ')).toBe(true)
         progress.push(JSON.parse(line.slice(20)))
       } } },
     console: { log: (line: string) => output.push(line) },
     require: (name: string): unknown => {
+      if (name === 'node:readline') return { createInterface: () => ({
+        async *[Symbol.asyncIterator]() {
+          for (const [index, requestArgs] of options.serve!.entries())
+            yield JSON.stringify({ id: index + 1, args: requestArgs })
+        }
+      }) }
       if (name === './media-identity.cjs') {
-        const readIdentity = async (path: string) => ({ bytes: 100, sha256: (wrongPaths.has(path) ? 'b' : 'a').repeat(64) })
-        const assertIdentity = async (path: string, expected: { bytes: number; sha256: string }, options?: { onProgress?: (completed: number, total: number) => void }) => {
+        const readIdentity = async (path: string): Promise<{ bytes: number; sha256: string }> => ({ bytes: 100, sha256: (wrongPaths.has(path) ? 'b' : 'a').repeat(64) })
+        const assertIdentity = async (path: string, expected: { bytes: number; sha256: string }, options?: { onProgress?: (completed: number, total: number) => void }): Promise<{ bytes: number; sha256: string }> => {
           options?.onProgress?.(0, 100)
           const actual = await readIdentity(path)
           if (!expected || actual.bytes !== expected.bytes || actual.sha256 !== expected.sha256) {
@@ -215,11 +232,13 @@ async function runHelper(version: string | null, args: string[], options: Scenar
       }
       if (name === 'node:http2') return { connect: () => {
         connected = true
+        connections++
         return {
           on: () => undefined,
           destroy: () => undefined,
           request: () => {
             let command = 0
+            let entry: Request
             return {
               setTimeout: () => undefined,
               on: (event: string, listener: (headers: object) => void) => {
@@ -229,10 +248,22 @@ async function runHelper(version: string | null, args: string[], options: Scenar
                 const envelope = fields(request.subarray(5))
                 const header = fields(envelope.get(1) as Buffer)
                 command = header.get(2) as number
-                requests.push({ command, version: header.get(3) as number,
-                  body: envelope.has(2) ? JSON.parse((envelope.get(2) as Buffer).toString()) : {} })
+                entry = { command, version: header.get(3) as number,
+                  body: envelope.has(2) ? JSON.parse((envelope.get(2) as Buffer).toString()) : {} }
+                requests.push(entry)
               },
-              async *[Symbol.asyncIterator](): AsyncGenerator<Buffer> { yield response(reply(command)) }
+              async *[Symbol.asyncIterator](): AsyncGenerator<Buffer> {
+                pendingReads++
+                concurrentReads = Math.max(concurrentReads, pendingReads)
+                try {
+                  if (options.delayedReads) await new Promise(resolve => setTimeout(resolve, 2))
+                  if (options.failFirstRead && command === 43 && !failedRead) {
+                    failedRead = true
+                    throw new Error('Stale Pro Tools connection')
+                  }
+                  yield response(reply(command, entry))
+                } finally { pendingReads-- }
+              }
             }
           }
         }
@@ -245,7 +276,9 @@ async function runHelper(version: string | null, args: string[], options: Scenar
   } catch (error) {
     if (error !== exited) throw error
   }
-  return { result: JSON.parse(output[0]), requests, nativeCalls, connected, copies, progress }
+  const replies = options.serve ? output.map(line => JSON.parse(line)) : []
+  return { result: options.serve ? replies[0].result : JSON.parse(output[0]),
+    requests, nativeCalls, connected, copies, progress, replies, connections, concurrentReads }
 }
 
 async function place(options: Scenario = {}, path = source, frames = '48000'): Promise<Awaited<ReturnType<typeof runHelper>>> {
@@ -253,7 +286,7 @@ async function place(options: Scenario = {}, path = source, frames = '48000'): P
   return runHelper('2024.3.1', [path, '48000', '24', '2', '3', target.token, frames], options)
 }
 
-async function stackChannels(count: number, options: Scenario = {}, version = '2024.3.1') {
+async function stackChannels(count: number, options: Scenario = {}, version = '2024.3.1'): Promise<Awaited<ReturnType<typeof runHelper>> & { paths: string[] }> {
   const mono = { ...options, monoTarget: true }
   const target = (await runHelper(version, ['--session'], { monoTarget: true, selectionEnd: options.selectionEnd })).result.target!
   const paths = Array.from({ length: count }, (_, i) => `/Sessions/Film/Audio Files/channel-${i + 1}.wav`)
@@ -262,6 +295,41 @@ async function stackChannels(count: number, options: Scenario = {}, version = '2
 }
 
 describe('Pro Tools 2024.3 direct Spot', () => {
+  it('keeps one connection and registration across persistent inspections, with independent reads in parallel', async () => {
+    const { replies, requests, connections, concurrentReads } = await runHelper('2024.3.1', [], {
+      serve: [['--session'], ['--session-path'], ['--session']], delayedReads: true
+    })
+    expect(replies.map(reply => reply.id)).toEqual([1, 2, 3])
+    expect(replies[0].result.target?.token).toBe(replies[2].result.target?.token)
+    expect(replies[1].result.sessionPath).toBe('/Sessions/Film/Film.ptx')
+    expect(connections).toBe(1)
+    expect(requests.filter(request => request.command === 70)).toHaveLength(1)
+    expect(requests.filter(request => request.command === 13)).toHaveLength(1)
+    expect(concurrentReads).toBe(7)
+  })
+
+  it('reconnects once for a failed read-only inspection', async () => {
+    const { result, connections, requests } = await runHelper('2024.3.1', [], {
+      serve: [['--session-path']], failFirstRead: true
+    })
+    expect(result.sessionPath).toBe('/Sessions/Film/Film.ptx')
+    expect(connections).toBe(2)
+    expect(requests.filter(request => request.command === 70)).toHaveLength(2)
+  })
+
+  it('never replays a failed persistent placement and resets uncertainty for the next inspection', async () => {
+    const target = (await runHelper('2024.3.1', ['--session'])).result.target!
+    const args = [source, '48000', '24', '2', '3', target.token, '48000']
+    const { replies, nativeCalls, connections } = await runHelper('2024.3.1', [], {
+      serve: [args, ['--session']], nativeTimeout: true
+    })
+    expect(replies[0].result.error).toContain('Check the Pro Tools Clip List')
+    expect(replies[0].result.retryable).toBe(false)
+    expect(replies[1].result.target?.token).toBe(target.token)
+    expect(nativeCalls.filter(args => args[0] !== '--authorize')).toHaveLength(1)
+    expect(connections).toBe(1)
+  })
+
   it('reports final verification and only confirmed channel placements without altering its result protocol', async () => {
     const { result, progress } = await stackChannels(3)
     expect(result.message).toContain('Placed 3 channels')

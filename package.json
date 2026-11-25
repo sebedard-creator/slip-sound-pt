@@ -1,7 +1,7 @@
 {
   "name": "slip-sound",
-  "productName": "Slip Sound",
-  "version": "1.0.1",
+  "productName": "Slip Sound PT",
+  "version": "1.1.0",
   "description": "Ultra-fast desktop audio sample manager and waveform audition tool",
   "main": "./out/main/index.js",
   "author": "Stuyk",
@@ -9,9 +9,9 @@
   "private": true,
   "repository": {
     "type": "git",
-    "url": "https://github.com/sebedard-creator/slip-sound-seb.git"
+    "url": "https://github.com/sebedard-creator/slip-sound-pt.git"
   },
-  "homepage": "https://github.com/sebedard-creator/slip-sound-seb",
+  "homepage": "https://github.com/sebedard-creator/slip-sound-pt",
   "scripts": {
     "format": "prettier --write .",
     "lint": "eslint --cache .",

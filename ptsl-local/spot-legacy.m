@@ -69,7 +69,7 @@ int main(int argc, const char *argv[]) {
             bytes:&pid length:sizeof(pid)];
         OSStatus permission = AEDeterminePermissionToAutomateTarget(address.aeDesc, 'Sd2a', 'SRgn', authorize);
         if (permission != noErr) {
-            return reject(@"Allow Slip Sound Beta to control Pro Tools in System Preferences > Security & Privacy > Privacy > Automation.", YES);
+            return reject(@"Allow Slip Sound PT to control Pro Tools in System Preferences > Security & Privacy > Privacy > Automation.", YES);
         }
         if (authorize) return respond(@{@"authorized": @YES, @"pid": @(pid)});
 

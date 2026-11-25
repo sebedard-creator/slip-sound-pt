@@ -14,6 +14,8 @@ export interface WaveformApi {
   play: () => void
   pause: () => void
   hasRegion?: () => boolean
+  reload?: () => void
+  prepareAndSpot?: () => void
 }
 
 const DRAG_THRESHOLD_PX = 4
@@ -36,9 +38,12 @@ function savedWaveformHeight(): number | null {
 
 export default function WaveformPreview(props: {
   row: SoundRow | null
+  autoPlay: boolean
   varispeed: number
   sumToMono: boolean
   onSumToMonoChange: (enabled: boolean) => void
+  exportAsRegion: boolean
+  onExportAsRegionChange: (enabled: boolean) => void
   onVarispeedChange: (rate: number) => void
   resizeSpace: HTMLElement | undefined
   selectedCount?: number
@@ -61,6 +66,8 @@ export default function WaveformPreview(props: {
   const [waveform, setWaveform] = createSignal<WaveformPeaks | null>(null)
   const [waveformDetail, setWaveformDetail] = createSignal<WaveformPeaks | null>(null)
   const displayScale = createMemo(() => waveformDisplayScale(waveform()?.channels ?? []))
+  const [displayGainDb, setDisplayGainDb] = createSignal(0)
+  const displayGain = createMemo(() => 10 ** (displayGainDb() / 20))
   const channelCount = (): number =>
     waveform()?.channels.length ??
     Math.max(1, Math.min(MAX_WAVEFORM_CHANNELS, props.row?.channels ?? 1))
@@ -261,7 +268,7 @@ export default function WaveformPreview(props: {
 
   function resizeCanvas(): void {
     if (!canvas || !canvasWrap) return
-    const rect = canvasWrap.getBoundingClientRect()
+    const rect = canvas.getBoundingClientRect()
     const dpr = window.devicePixelRatio || 1
     const targetWidth = Math.floor(rect.width * dpr)
     const targetHeight = Math.floor(rect.height * dpr)
@@ -291,7 +298,7 @@ export default function WaveformPreview(props: {
     ctx.clearRect(0, 0, width, height)
 
     const data = (zoom() > 1 && waveformDetail()) || waveform()
-    const scale = displayScale()
+    const scale = displayScale() * displayGain()
     const colors = readCanvasTheme()
     const dur = totalDuration()
     const left = visibleStart()
@@ -557,6 +564,15 @@ export default function WaveformPreview(props: {
     }
   }
 
+  const canPrepareAndSpot = (): boolean => !!props.row && !!props.onDirectSpot &&
+    !props.directSpotBusy && (props.selectedCount ?? 0) <= 1
+
+  function prepareAndSpot(): void {
+    if (!canPrepareAndSpot()) return
+    player.pause()
+    props.onDirectSpot?.(regionBounds())
+  }
+
   function timeFromEvent(e: MouseEvent): number {
     if (!canvas) return 0
     const rect = canvas.getBoundingClientRect()
@@ -599,11 +615,14 @@ export default function WaveformPreview(props: {
     const isDrag = dragMoved && Math.abs(endTime - dragStartTime) >= MIN_REGION_SEC
 
     if (!isDrag) {
-      // Plain click clears the region and seeks without starting paused audio.
+      // Plain click clears the region and seeks; Auto-play can start paused audio.
       setSelStart(null)
       setSelEnd(null)
       bumpRegion()
+      const row = props.row
+      if (row) ensureAudioSource(row)
       player.currentTime = endTime
+      if (props.autoPlay && row) playAudio()
     } else {
       const s = Math.min(dragStartTime, endTime)
       const eTime = Math.max(dragStartTime, endTime)
@@ -706,8 +725,20 @@ export default function WaveformPreview(props: {
   onMount(() => {
     props.onApi?.({
       togglePlay,
+      prepareAndSpot,
       play: startPlayback,
       hasRegion: () => loadedAudioPath === props.row?.path && regionBounds() !== null,
+      reload: () => {
+        const row = props.row
+        const position = player.currentTime
+        loadedAudioPath = ''
+        if (row) {
+          ensureAudioSource(row)
+          player.setLoop(regionBounds())
+          player.currentTime = position
+          setProgress(position)
+        }
+      },
       pause: () => {
         if (player) {
           player.pause()
@@ -787,37 +818,69 @@ export default function WaveformPreview(props: {
       </div>
       {/* Waveform Canvas Area - Extra breathing room & height */}
       <div
-        id="waveform-canvas-container"
-        class="studio-waveform relative w-full cursor-crosshair overflow-hidden px-2 py-1.5"
+        class="studio-waveform flex w-full shrink-0 overflow-hidden"
         style={{ height: `${previewHeight()}px` }}
-        ref={canvasWrap}
-        onMouseDown={onPointerDown}
       >
-        <canvas
-          id="waveform-canvas"
-          ref={canvas}
-          class="w-full h-full block"
-          role="img"
-          aria-label={`Normalized waveform with ${channelCount()} channels displayed`}
-          title="Normalized waveform display; channel balance is preserved."
-        />
-        {loadError() && !loading() && (
-          <div
-            id="waveform-error-overlay"
-            class="absolute inset-0 flex items-center justify-center px-6 text-center text-md text-red-300 bg-[var(--bg-input)]/80"
-          >
-            Couldn't read this file: {loadError()}
-          </div>
-        )}
-        {loading() && (
-          <div
-            id="waveform-loading-overlay"
-            class="absolute inset-0 flex items-center justify-center gap-2 bg-[var(--bg-input)]/80 backdrop-blur-xs text-md text-[var(--text-muted)]"
-          >
-            <RefreshCwIcon size={16} class="animate-spin text-[var(--accent-color)]" />
-            <span>Generating waveform…</span>
-          </div>
-        )}
+        <div
+          class="flex w-5 shrink-0 items-stretch justify-center border-r border-[var(--border-color)] py-1.5"
+        >
+          <input
+            id="waveform-display-gain"
+            type="range"
+            min={0}
+            max={48}
+            step={0.5}
+            value={displayGainDb()}
+            disabled={!waveform()}
+            class="waveform-gain-slider"
+            aria-label="Waveform vertical zoom"
+            aria-orientation="vertical"
+            aria-controls="waveform-canvas"
+            aria-valuetext={`${displayGainDb()} dB (display only)`}
+            title={`Waveform vertical zoom: +${displayGainDb()} dB. Display only. Option-click or double-click to reset.`}
+            onInput={(event) => setDisplayGainDb(Number(event.currentTarget.value))}
+            onKeyDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => {
+              if (event.altKey) {
+                event.preventDefault()
+                setDisplayGainDb(0)
+              }
+            }}
+            onDblClick={() => setDisplayGainDb(0)}
+          />
+        </div>
+        <div
+          id="waveform-canvas-container"
+          class="relative flex-1 min-w-0 cursor-crosshair overflow-hidden px-2 py-1.5"
+          ref={canvasWrap}
+          onMouseDown={onPointerDown}
+        >
+          <canvas
+            id="waveform-canvas"
+            ref={canvas}
+            class="w-full h-full block"
+            role="img"
+            aria-label={`Normalized waveform with ${channelCount()} channels displayed, visual gain +${displayGainDb()} dB`}
+            title="Normalized waveform display. Vertical zoom affects the drawing only."
+          />
+          {loadError() && !loading() && (
+            <div
+              id="waveform-error-overlay"
+              class="absolute inset-0 flex items-center justify-center px-6 text-center text-md text-red-300 bg-[var(--bg-input)]/80"
+            >
+              Couldn't read this file: {loadError()}
+            </div>
+          )}
+          {loading() && (
+            <div
+              id="waveform-loading-overlay"
+              class="absolute inset-0 flex items-center justify-center gap-2 bg-[var(--bg-input)]/80 backdrop-blur-xs text-md text-[var(--text-muted)]"
+            >
+              <RefreshCwIcon size={16} class="animate-spin text-[var(--accent-color)]" />
+              <span>Generating waveform…</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Playback / Export Sub-Toolbar */}
@@ -980,6 +1043,20 @@ export default function WaveformPreview(props: {
               />
               <span>Sum to Mono</span>
             </label>
+            <label
+              class="flex items-center gap-2 h-7 shrink-0 cursor-pointer select-none text-sm"
+              title="Keep the full source for editable handles in Pro Tools. Uncheck to export only the SS selection as a new WAV. Without a selection, the whole sound is sent."
+            >
+              <input
+                id="waveform-export-as-region"
+                type="checkbox"
+                checked={props.exportAsRegion}
+                disabled={props.directSpotBusy}
+                class="accent-[var(--accent-color)] cursor-pointer disabled:cursor-wait"
+                onChange={(event) => props.onExportAsRegionChange(event.currentTarget.checked)}
+              />
+              <span>Export as Region</span>
+            </label>
             <Show when={zoom() > 1}>
               <input
                 class="w-36 shrink-0 accent-[var(--accent-color)]"
@@ -1028,16 +1105,13 @@ export default function WaveformPreview(props: {
               id="waveform-prepare-spot-btn"
               variant="primary"
               size="xs"
-              disabled={!props.row || props.directSpotBusy || (props.selectedCount ?? 0) > 1}
+              disabled={!canPrepareAndSpot()}
               title={
                 regionBounds()
-                  ? 'Place the selected region in Pro Tools'
-                  : 'Place the whole file in Pro Tools'
+                  ? 'Place the selected region in Pro Tools (⌘B / Ctrl+B)'
+                  : 'Place the whole file in Pro Tools (⌘B / Ctrl+B)'
               }
-              onClick={() => {
-                player?.pause()
-                props.onDirectSpot?.(regionBounds())
-              }}
+              onClick={prepareAndSpot}
             >
               {props.directSpotBusy ? 'Spotting…' : 'Prepare & Spot'}
             </Button>

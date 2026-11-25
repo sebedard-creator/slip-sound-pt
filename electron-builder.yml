@@ -1,5 +1,5 @@
 appId: com.stuyk.slipsound
-productName: Slip Sound
+productName: Slip Sound PT
 
 directories:
   buildResources: build
@@ -26,7 +26,7 @@ extraResources:
     to: licenses/fonts-OFL.txt
 
 win:
-  executableName: Slip Sound
+  executableName: Slip Sound PT
   icon: build/icon.ico
   target:
     - target: nsis
@@ -63,7 +63,7 @@ linux:
   category: Audio;AudioVideo;Utility;
   maintainer: Stuyk
   synopsis: Ultra-fast desktop audio sample manager and waveform audition tool
-  description: Instant audio library browsing, search, categorization, waveform region slicing, and drag-and-drop export into DAWs.
+  description: Local metadata search, multichannel audition and direct Pro Tools placement.
   artifactName: ${productName}-Linux-${version}.${ext}
 
 appImage:
@@ -77,9 +77,9 @@ mac:
   icon: build/icon.icns
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
-    NSDocumentsFolderUsageDescription: Slip Sound requests access to your Documents folder to index audio samples.
-    NSDownloadsFolderUsageDescription: Slip Sound requests access to your Downloads folder to index audio samples.
-    NSAppleEventsUsageDescription: Slip Sound sends prepared audio to the selected track and edit insertion in Pro Tools.
+    NSDocumentsFolderUsageDescription: Slip Sound PT requests access to your Documents folder to index audio samples.
+    NSDownloadsFolderUsageDescription: Slip Sound PT requests access to your Downloads folder to index audio samples.
+    NSAppleEventsUsageDescription: Slip Sound PT sends prepared audio to the selected track and edit insertion in Pro Tools.
   notarize: false
   artifactName: ${productName}-macOS-${version}.${ext}
 
@@ -91,5 +91,5 @@ npmRebuild: false
 publish:
   provider: github
   owner: sebedard-creator
-  repo: slip-sound-seb
+  repo: slip-sound-pt
   releaseType: draft

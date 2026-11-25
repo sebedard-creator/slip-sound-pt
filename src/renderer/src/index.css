@@ -5,7 +5,7 @@
   --text-md--line-height: 1.5rem;
 }
 
-/* Slip Sound palette */
+/* Slip Sound PT palette */
 :root {
   color-scheme: dark;
   --bg-main: #000000;
@@ -132,8 +132,28 @@ body,
 }
 
 .studio-tab[aria-pressed="true"] {
-  background: var(--accent-subtle);
+  background: #514653;
   color: var(--text-main);
+}
+
+#menubar-channels-control button[aria-pressed="true"] {
+  background: #435748;
+  border-color: #435748;
+  color: #EDEDED;
+}
+
+/* Native macOS window controls share the existing 44px toolbar. */
+#workstation-menubar.mac-titlebar {
+  padding-left: 88px;
+}
+
+#workstation-menubar.mac-titlebar,
+#workstation-menubar.mac-titlebar #menubar-window-drag-area {
+  -webkit-app-region: drag;
+}
+
+#workstation-menubar.mac-titlebar :is(button, a, input, select, #menubar-controls-group, #menu-dropdown-file) {
+  -webkit-app-region: no-drag;
 }
 
 .studio-home {
@@ -149,6 +169,45 @@ body,
 
 .studio-waveform {
   background: var(--bg-input);
+}
+
+.waveform-gain-slider {
+  appearance: none;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.waveform-gain-slider::-webkit-slider-runnable-track {
+  width: 2px;
+  height: 100%;
+  background: var(--border-color);
+  border-radius: 1px;
+}
+
+.waveform-gain-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 6px;
+  margin-left: -5px;
+  background: var(--accent-color);
+  border: 1px solid var(--text-muted);
+  border-radius: 1px;
+}
+
+.waveform-gain-slider:focus-visible {
+  outline: 1px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
+.waveform-gain-slider:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .library-search {
@@ -191,9 +250,15 @@ body,
   border-bottom-color: var(--sound-table-grid-color);
 }
 
-/* A soft white wash marks successful Spots without obscuring selection or the grid. */
+/* Bold, brighter text and a faint wash mark successful Spots distinctly from selection. */
 #sound-table-body [data-spotted="true"] {
-  background-image: linear-gradient(rgb(255 255 255 / 7%), rgb(255 255 255 / 7%));
+  --text-main: #fff;
+  font-weight: 700;
+  background-image: linear-gradient(rgb(255 255 255 / 3%), rgb(255 255 255 / 3%));
+}
+
+#sound-table-body [data-spotted="true"] .font-medium {
+  font-weight: inherit;
 }
 
 #sound-table-column-grid > div > span:not(:last-child) {
@@ -227,12 +292,40 @@ body,
   color: var(--text-muted);
 }
 
+#menubar-session-breadcrumb {
+  background: #303030;
+  color: #EDEDED;
+  font-size: 15px;
+}
+
+#waveform-play-pause-btn {
+  background: #AAA85C;
+  border-color: #AAA85C;
+  color: #101010;
+}
+
+#waveform-play-pause-btn:hover {
+  background: #B9B76B;
+  border-color: #B9B76B;
+}
+
+#waveform-play-pause-btn:active {
+  background: #969451;
+  border-color: #969451;
+}
+
 #waveform-prepare-spot-btn {
-  background: var(--accent-color);
-  border-color: var(--accent-color);
-  color: var(--accent-text);
+  background: #7B3FC6;
+  border-color: #7B3FC6;
+  color: #fff;
 }
 
 #waveform-prepare-spot-btn:hover {
-  background: var(--accent-primary-hover);
+  background: #8E52D8;
+  border-color: #8E52D8;
+}
+
+#waveform-prepare-spot-btn:active {
+  background: #6931AC;
+  border-color: #6931AC;
 }

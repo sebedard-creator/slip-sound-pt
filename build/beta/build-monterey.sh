@@ -77,18 +77,20 @@ cp "$ffmpeg" node_modules/ffmpeg-static/ffmpeg
 npm run typecheck
 npm test
 npx --no-install electron-vite build --outDir out-mac-beta
+python3 build/beta/test-package-macos.py
 
 mkdir installer-stage
 python3 build/beta/package-macos.py "$build_root/installer-stage" "$ffmpeg"
-application="$build_root/installer-stage/Slip Sound Beta.app"
+app_name="$(node -p 'require("./package.json").productName')"
+application="$build_root/installer-stage/$app_name.app"
 codesign --verify --deep --strict "$application"
-ELECTRON_RUN_AS_NODE=1 "$application/Contents/MacOS/Slip Sound Beta" \
+ELECTRON_RUN_AS_NODE=1 "$application/Contents/MacOS/$app_name" \
   -e 'const {DatabaseSync}=require("node:sqlite"); const db=new DatabaseSync(":memory:"); db.close(); console.log("Electron / SQLite OK")'
 ln -s /Applications installer-stage/Applications
 mkdir -p "$HOME/Downloads"
 version="$(node -p 'require("./package.json").version')"
-image="$HOME/Downloads/Slip-Sound-Seb-$version-macOS-Intel-$(date +%Y%m%d-%H%M%S).dmg"
-hdiutil create -volname 'Slip Sound Monterey Intel' -srcfolder installer-stage -format UDZO "$image"
+image="$HOME/Downloads/${app_name// /-}-$version-macOS-Intel-$(date +%Y%m%d-%H%M%S).dmg"
+hdiutil create -volname "$app_name" -srcfolder installer-stage -format UDZO "$image"
 shasum -a 256 "$image" > "$image.sha256"
 printf '\nImage créée : %s\nJournal : %s/build-monterey.log\n' "$image" "$build_root"
 mkdir -p "$source_root/Resultats-Mac"

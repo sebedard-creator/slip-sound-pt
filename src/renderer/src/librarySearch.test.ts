@@ -17,7 +17,7 @@ it('allows explicit Enter searches below the automatic threshold, without accept
 })
 
 it('waits for complete boolean syntax during typing and exposes an inline explanation', () => {
-  for (const query of ['(outdoor, exterior', '"pass by', 'outdoor OR', 'out*door']) {
+  for (const query of ['(outdoor, exterior', '"pass by', 'outdoor OR', 'out*door', 'outdoor -', 'outdoor -(light hum']) {
     expect(canSearchLibrary(query)).toBe(false)
     expect(canSearchLibrary(query, true)).toBe(false)
     expect(librarySearchError(query)).toBeTruthy()
@@ -27,4 +27,5 @@ it('waits for complete boolean syntax during typing and exposes an inline explan
   expect(librarySearchError(query)).toBeUndefined()
   expect(canSearchLibrary('"a"')).toBe(false)
   expect(canSearchLibrary('"a"', true)).toBe(true)
+  expect(canSearchLibrary('roomtone -(light hum) -(light buzz)')).toBe(true)
 })

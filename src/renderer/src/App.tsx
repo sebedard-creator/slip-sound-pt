@@ -11,6 +11,9 @@ import type {
 import WaveformPreview, { WaveformApi } from './components/WaveformPreview'
 import HelpModal from './components/HelpModal'
 import SettingsModal from './components/SettingsModal'
+import MetadataEditor from './components/MetadataEditor'
+import BatchMetadataEditor from './components/BatchMetadataEditor'
+import type { BatchMetadataSelection } from '../../shared/batchMetadata'
 import type { QuickSpotRequest, TransferRegion } from '../../shared/proTools'
 import { fetchAllMatchingSounds } from './selection'
 import { ThemeProvider } from './themes/context'
@@ -26,7 +29,7 @@ import { ScanningOverlay } from './components/workstation/ScanningOverlay'
 import { ToastContainer, showToast } from './components/ui/Toast'
 import { SearchInput } from './components/ui/SearchInput'
 import { ContextMenu, type MenuItem } from './components/ui/ContextMenu'
-import { Copy, FolderOpen, Play } from 'lucide-solid'
+import { Copy, FolderOpen, Pencil, Play } from 'lucide-solid'
 import {
   connectProToolsProgress,
   isProToolsCancelled,
@@ -90,6 +93,8 @@ function MainWorkstation() {
   const [progress, setProgress] = createSignal<{ done: number; total: number } | null>(null)
   const [showHelp, setShowHelp] = createSignal(false)
   const [showSettings, setShowSettings] = createSignal(false)
+  const [metadataEditor, setMetadataEditor] = createSignal<SoundRow | null>(null)
+  const [batchMetadataEditor, setBatchMetadataEditor] = createSignal<BatchMetadataSelection | null>(null)
   const [autoPlay, setAutoPlay] = createSignal(
     localStorage.getItem('slipsound:autoplay') !== 'false'
   )
@@ -102,11 +107,26 @@ function MainWorkstation() {
   const [directSpotAvailable, setDirectSpotAvailable] = createSignal(false)
   const [directSpotBusy, setDirectSpotBusy] = createSignal(false)
   const [directSpotError, setDirectSpotError] = createSignal('')
+  const [proToolsSessionPath, setProToolsSessionPath] = createSignal<string | null>(null)
+  let sessionReadVersion = 0
   let uncertainSpot: { sourcePath: string; token: string } | undefined
   onMount(() => {
     void window.api.proToolsSpotAvailable().then(setDirectSpotAvailable).catch(console.error)
+    let disposed = false
+    async function refreshSession(): Promise<void> {
+      const version = ++sessionReadVersion
+      const path = await window.api.proToolsSessionPath().catch(() => null)
+      if (!disposed && version === sessionReadVersion) setProToolsSessionPath(path)
+    }
+    void refreshSession()
+    window.addEventListener('focus', refreshSession)
+    onCleanup(() => {
+      disposed = true
+      window.removeEventListener('focus', refreshSession)
+    })
   })
   const [sumToMono, setSumToMono] = createSignal(false)
+  const [exportAsRegion, setExportAsRegion] = createSignal(true)
   const [varispeed, setVarispeed] = createSignal(1)
   const storedSortColumn = localStorage.getItem('slipsound:sortby')
   const [sortBy, setSortBy] = createSignal<SortColumn>(
@@ -229,8 +249,10 @@ function MainWorkstation() {
 
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keydown', onSearchShortcut, true)
+    window.addEventListener('keydown', onSpotShortcut, true)
     onCleanup(() => window.removeEventListener('keydown', onKeyDown))
     onCleanup(() => window.removeEventListener('keydown', onSearchShortcut, true))
+    onCleanup(() => window.removeEventListener('keydown', onSpotShortcut, true))
   })
 
   async function refreshRecent(): Promise<void> {
@@ -299,13 +321,6 @@ function MainWorkstation() {
 
   const libraryBusy = () =>
     openingCatalog() || reindexing() || preparingWaveforms() || directSpotBusy()
-  function openLibraries(): void {
-    if (directSpotBusy()) return
-    waveApi?.pause()
-    setWebSearch(false)
-    setShowLibraries(true)
-    void refreshRecent().catch(reportCatalogError)
-  }
   async function closeLibrary(): Promise<void> {
     if (libraryBusy()) return
     setOpeningCatalog(true)
@@ -551,8 +566,13 @@ function MainWorkstation() {
     }
 
     if (e.ctrlKey || e.metaKey) {
+      const activeRow = results()[selected()]
       setMultiSelected((prev) => {
         const next = new Map(prev)
+        // The active row is the implicit single selection until multi-selection starts.
+        if (!next.size && activeRow && activeRow.path !== row.path) {
+          next.set(activeRow.path, activeRow)
+        }
         if (next.has(row.path)) {
           next.delete(row.path)
         } else {
@@ -599,6 +619,39 @@ function MainWorkstation() {
     setRowMenu({ x: e.clientX, y: e.clientY, index, targets })
   }
 
+  function openMetadataEditor(index: number, targets?: SoundRow[]): void {
+    if (libraryBusy() || showHelp() || showSettings() || metadataEditor() || batchMetadataEditor()) return
+    const rows = targets ?? (multiSelected().size ? Array.from(multiSelected().values()) :
+      results()[index] ? [results()[index]] : [])
+    if (!rows.length) return
+    waveApi?.pause()
+    setRowMenu(null)
+    if (rows.length > 1) {
+      setBatchMetadataEditor({ ids: rows.map(row => row.id), sortBy: sortBy(), sortDir: sortDir() })
+      return
+    }
+    const row = rows[0]
+    const selectedIndex = results().findIndex(current => current.path === row.path)
+    if (selectedIndex >= 0) setSelected(selectedIndex)
+    setMultiSelected(new Map())
+    setMetadataEditor(row)
+  }
+
+  function batchMetadataSaved(): void {
+    setBatchMetadataEditor(null)
+    setMultiSelected(new Map())
+    setResults([])
+    void window.api.getSpottedPaths().then(paths => setSpottedPaths(new Set(paths))).catch(console.error)
+    void runSearch().catch(reportCatalogError)
+  }
+
+  function metadataSaved(row: SoundRow): void {
+    setResults(rows => rows.map(current => current.path === row.path ? row : current))
+    waveApi?.reload?.()
+    setMetadataEditor(null)
+    void runSearch(row.path).catch(reportCatalogError)
+  }
+
   const rowMenuItems = (): MenuItem[] => {
     const m = rowMenu()
     if (!m) return []
@@ -615,6 +668,16 @@ function MainWorkstation() {
         onClick: () => {
           setSelected(m.index)
           waveApi?.play()
+        }
+      },
+      {
+        id: 'row-menu-edit-metadata',
+        label: n > 1 ? 'Batch Edit Metadata…' : 'Edit Metadata…',
+        shortcut: '⌘I / Ctrl+I',
+        icon: Pencil,
+        disabled: libraryBusy(),
+        onClick: () => {
+          openMetadataEditor(m.index, m.targets)
         }
       },
       { id: 'row-menu-div-1', isDivider: true },
@@ -730,7 +793,7 @@ function MainWorkstation() {
     if (e.defaultPrevented || e.isComposing || e.key.toLowerCase() !== 'f' || e.altKey) return
     const command = e.ctrlKey || e.metaKey
     if (!command && isTextEntry(document.activeElement)) return
-    if (showSettings() || showHelp() || proToolsProgress()) return
+    if (showSettings() || showHelp() || metadataEditor() || batchMetadataEditor() || proToolsProgress()) return
     const web = webSearch()
     const input = web ? document.querySelector<HTMLInputElement>('#web-sound-query') : searchInput
     if (!web && showLibraries() && folder()) {
@@ -754,13 +817,32 @@ function MainWorkstation() {
     })
   }
 
+  function onSpotShortcut(e: KeyboardEvent): void {
+    if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey ||
+      !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'b') return
+    if (!folder() || webSearch() || showLibraries() || showSettings() || showHelp() ||
+      metadataEditor() || batchMetadataEditor() || proToolsProgress() ||
+      !directSpotAvailable() || directSpotBusy()) return
+    e.preventDefault()
+    e.stopPropagation()
+    setRowMenu(null)
+    waveApi?.prepareAndSpot?.()
+  }
+
   function onKeyDown(e: KeyboardEvent): void {
+    if (metadataEditor() || batchMetadataEditor()) return
     if (showLibraries() || !folder()) return
     if (webSearch()) {
       return
     }
     const active = document.activeElement
     const isInput = isTextEntry(active)
+
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'i') {
+      e.preventDefault()
+      if (!e.repeat) openMetadataEditor(selected())
+      return
+    }
 
     if ((e.key === '?' || e.key === 'F1') && !isInput) {
       e.preventDefault()
@@ -856,7 +938,8 @@ function MainWorkstation() {
         sourcePath: row.path,
         region,
         varispeed: varispeed(),
-        sumToMono: sumToMono()
+        sumToMono: sumToMono(),
+        preserveHandles: exportAsRegion()
       })
   }
 
@@ -867,6 +950,9 @@ function MainWorkstation() {
     try {
       return await runProToolsOperation(row.filename, async (operation) => {
         const target = await window.api.proToolsSpotTarget()
+        // A transfer's fresh target takes precedence over an older background read.
+        sessionReadVersion++
+        setProToolsSessionPath(target.sessionPath ?? null)
         operation.signal.throwIfAborted()
         if (!target.name || !target.channels)
           throw new Error('Select one compatible audio track in Pro Tools.')
@@ -938,7 +1024,7 @@ function MainWorkstation() {
                 setShowLibraries(false)
               }}
             >
-              Local Library
+              Local
             </button>
             <button
               type="button"
@@ -950,17 +1036,15 @@ function MainWorkstation() {
                 setWebSearch(true)
               }}
             >
-              Free Web
+              Internet
             </button>
           </>
         }
         hasFolder={Boolean(folder())}
-        folderName={folder()?.folder}
-        hasSelection={multiSelected().size > 0 || selectedRow() !== null}
+        sessionPath={proToolsSessionPath()}
         channels={channels()}
         reindexing={reindexing()}
         hasActiveFilters={hasActiveFilters()}
-        onOpenLibraries={openLibraries}
         onOpenFolder={pickFolder}
         onReindex={doReindex}
         onPrepareWaveforms={() => void prepareAllWaveforms()}
@@ -970,12 +1054,9 @@ function MainWorkstation() {
         onCloseFolder={() => void closeLibrary()}
 
         onOpenSettings={() => setShowSettings(true)}
-        onSelectAll={selectAllFiltered}
-        onClearSelection={() => setMultiSelected(new Map())}
 
         onClearFilters={clearFilters}
         onSetChannels={(ch) => setChannels(ch)}
-        onOpenHelp={() => setShowHelp(true)}
       />
       <Show when={!webSearch() && (showLibraries() || !folder())}>
         <div class="flex-1 min-h-0 overflow-y-auto dcc-scroll">
@@ -1158,8 +1239,11 @@ function MainWorkstation() {
             </p>
           </Show>
           <WaveformPreview
+            autoPlay={autoPlay()}
             sumToMono={sumToMono()}
             onSumToMonoChange={setSumToMono}
+            exportAsRegion={exportAsRegion()}
+            onExportAsRegionChange={setExportAsRegion}
             varispeed={varispeed()}
             onVarispeedChange={setVarispeed}
             resizeSpace={libraryWorkspace}
@@ -1180,6 +1264,7 @@ function MainWorkstation() {
           selectionProgress={selectionProgress()}
           autoPlay={autoPlay()}
           onToggleAutoPlay={toggleAutoPlay}
+          onOpenHelp={() => setShowHelp(true)}
           selectedRow={selectedRow()}
         />
       </div>
@@ -1194,6 +1279,14 @@ function MainWorkstation() {
       />
 
       {/* Help Modal Guide */}
+      <Show when={metadataEditor()} keyed>
+        {row => <MetadataEditor row={row}
+          onClose={() => setMetadataEditor(null)} onSaved={metadataSaved} />}
+      </Show>
+      <Show when={batchMetadataEditor()} keyed>
+        {selection => <BatchMetadataEditor selection={selection}
+          onClose={() => setBatchMetadataEditor(null)} onSaved={batchMetadataSaved} />}
+      </Show>
       <HelpModal isOpen={showHelp()} onClose={() => setShowHelp(false)} />
 
       {/* Settings Modal (MCP toggle + connection info + Theme selector) */}

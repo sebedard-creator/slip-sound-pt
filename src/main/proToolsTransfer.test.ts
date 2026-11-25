@@ -3,11 +3,14 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import * as fileSystem from 'node:fs/promises'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getFfmpegPath } from './export'
+import * as audioExport from './export'
 import { prepareProToolsTransfer, validateTransferTarget } from './proToolsTransfer'
-import type { ProToolsTransferRequest } from '../shared/proTools'
+import type { ProToolsTransfer, ProToolsTransferRequest } from '../shared/proTools'
+import { ProToolsTransferRegistry, TRANSFER_REGISTRY, type TransferMetadata } from './proToolsTransferRegistry'
 import { assertMediaIdentity, readMediaIdentity } from '../../ptsl-local/media-identity.cjs'
 import type { ProToolsProgressUpdate } from '../shared/proTools'
 
@@ -19,6 +22,31 @@ vi.mock('node:fs/promises', async importOriginal => {
 let root: string
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'slip-protools-')) })
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+
+function transferRecord(transfer: ProToolsTransfer): Omit<ProToolsTransfer, 'id' | 'folder'> &
+  Omit<TransferMetadata, 'renderedIdentities'> {
+  const db = new DatabaseSync(join(transfer.folder, TRANSFER_REGISTRY), { readOnly: true })
+  try {
+    const row = db.prepare(`SELECT t.details AS transfer, m.details AS media FROM transfers t
+      JOIN media m ON m.id=t.media_id WHERE t.id=?`).get(transfer.id)!
+    return { ...JSON.parse(row.media as string), ...JSON.parse(row.transfer as string) }
+  } finally { db.close() }
+}
+
+async function sessionFiles(): Promise<string[]> {
+  // A failed preparation may leave an empty registry, never unpublished WAVs or transfers.
+  const names = await readdir(root)
+  if (names.includes('.slip-sound')) {
+    const entries = await readdir(join(root, '.slip-sound'))
+    expect(entries.every(name => name === TRANSFER_REGISTRY)).toBe(true)
+    if (entries.includes(TRANSFER_REGISTRY)) {
+      const db = new DatabaseSync(join(root, '.slip-sound', TRANSFER_REGISTRY), { readOnly: true })
+      try { expect(db.prepare('SELECT count(*) AS n FROM transfers').get()!.n).toBe(0) }
+      finally { db.close() }
+    }
+  }
+  return names.filter(name => name !== '.slip-sound')
+}
 
 function wavChannels(bytes: Buffer): Map<string, Buffer> {
   const chunks = new Map<string, Buffer>()
@@ -70,7 +98,7 @@ it.each([16, 24, 32] as const)('remuxes matching %i-bit WAV audio without conver
   const transfer = await prepareProToolsTransfer({ sourcePath, preserveHandles: true,
     profile: { sampleRate: 48000, bitDepth, channels: 'interleaved' }, spot: { timeReference: 70000, track: 'FX' },
     region: { start: 100 / 48000, end: 1000 / 48000 } }, root, undefined, { report: update => updates.push(update) })
-  const manifest = JSON.parse(await readFile(join(transfer.folder, 'transfer.json'), 'utf8'))
+  const manifest = transferRecord(transfer)
   expect(manifest.renderMode).toBe('copy')
   expect(transfer.outputFrames).toBe(1600)
   expect(transfer.clipRegion).toEqual({ startFrame: 100, endFrame: 1000 })
@@ -92,8 +120,79 @@ it('falls back safely when the original WAV data bounds are beyond the bounded h
   const transfer = await prepareProToolsTransfer({ sourcePath, preserveHandles: true, region: null,
     profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }, root)
   expect(transfer.outputFrames).toBe(1600)
-  expect(JSON.parse(await readFile(join(transfer.folder, 'transfer.json'), 'utf8')).renderMode).toBe('convert')
+  expect(transferRecord(transfer).renderMode).toBe('convert')
   expect(wavChannels(await readFile(transfer.files[0].path)).get('data')!.equals(wavChannels(bytes).get('data')!)).toBe(true)
+})
+
+it.each([16, 24, 32] as const)('reuses a verified %i-bit WAV without launching FFmpeg for probing or rendering', async bitDepth => {
+  const fixture = await stereo()
+  const sourcePath = bitDepth === 16 ? fixture.sourcePath : join(root, `source-${bitDepth}.wav`)
+  if (bitDepth !== 16) execFileSync(getFfmpegPath()!, ['-v', 'error', '-i', fixture.sourcePath,
+    '-c:a', bitDepth === 24 ? 'pcm_s24le' : 'pcm_f32le', sourcePath])
+  const request: ProToolsTransferRequest = { sourcePath, preserveHandles: true, region: null,
+    profile: { sampleRate: 48000, bitDepth, channels: 'interleaved' } }
+  const first = await prepareProToolsTransfer(request, root)
+  const decoder = vi.spyOn(audioExport, 'getFfmpegPath').mockReturnValue(join(root, 'nonexistent-ffmpeg'))
+  try {
+    const second = await prepareProToolsTransfer(request, root)
+    expect(second.files).toEqual(first.files)
+    expect(second.sourceIdentity).toEqual(first.sourceIdentity)
+    expect(second.outputFrames).toBe(1600)
+    expect(transferRecord(second).renderMode).toBe('copy')
+  } finally { decoder.mockRestore() }
+})
+
+it('retains decoder probing for compressed WAV audio', async () => {
+  const { bytes } = await stereo()
+  const compressed = join(root, 'compressed.wav')
+  // The minimal Mac build decodes mu-law but intentionally includes no mu-law encoder.
+  const encoded = Buffer.alloc(44 + 1600 * 2, 0xff)
+  bytes.copy(encoded, 0, 0, 44)
+  encoded.writeUInt32LE(encoded.length - 8, 4)
+  encoded.writeUInt16LE(7, 20)
+  encoded.writeUInt32LE(96000, 28)
+  encoded.writeUInt16LE(2, 32)
+  encoded.writeUInt16LE(8, 34)
+  encoded.writeUInt32LE(3200, 40)
+  for (let frame = 0; frame < 1600; frame++) encoded[44 + frame * 2] = 0x80
+  await writeFile(compressed, encoded)
+  const transfer = await prepareProToolsTransfer({ sourcePath: compressed, preserveHandles: true, region: null,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }, root)
+  expect(transferRecord(transfer).renderMode).toBe('convert')
+  expect(transfer.outputFrames).toBe(1600)
+  expect(transfer.sourceChannels).toBe(2)
+  const samples = wavChannels(await readFile(transfer.files[0].path)).get('data')!
+  expect(samples.readInt16LE(0)).toBe(32124)
+  expect(samples.readInt16LE(2)).toBe(0)
+})
+
+it.each([2, 6])('reuses validated %i-channel split sources without a decoder probe', async channels => {
+  const { bytes } = await stereo()
+  const labels = ['L', 'R', 'C', 'LFE', 'Ls', 'Rs'].slice(0, channels)
+  for (const [index, label] of labels.entries()) {
+    const mono = Buffer.alloc(44 + 1600 * 2)
+    bytes.copy(mono, 0, 0, 44)
+    mono.writeUInt32LE(mono.length - 8, 4)
+    mono.writeUInt16LE(1, 22)
+    mono.writeUInt32LE(96000, 28)
+    mono.writeUInt16LE(2, 32)
+    mono.writeUInt32LE(3200, 40)
+    for (let frame = 0; frame < 1600; frame++) mono.writeInt16LE(frame + index * 100, 44 + frame * 2)
+    await writeFile(join(root, `split.${label}.wav`), mono)
+  }
+  const request: ProToolsTransferRequest = { sourcePath: join(root, 'split.L.wav'), preserveHandles: true, region: null,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
+  const first = await prepareProToolsTransfer(request, root)
+  const output = wavChannels(await readFile(first.files[0].path)).get('data')!
+  for (let channel = 0; channel < channels; channel++)
+    expect(output.readInt16LE((500 * channels + channel) * 2)).toBe(500 + channel * 100)
+  const decoder = vi.spyOn(audioExport, 'getFfmpegPath').mockReturnValue(join(root, 'nonexistent-ffmpeg'))
+  try {
+    const repeated = await prepareProToolsTransfer(request, root)
+    expect(repeated.files).toEqual(first.files)
+    expect(repeated.sourceChannels).toBe(channels)
+    expect(repeated.outputFrames).toBe(1600)
+  } finally { decoder.mockRestore() }
 })
 
 it.each(['source', 'render', 'publish'] as const)('cancels during %s and removes all uncommitted session media', async phase => {
@@ -104,7 +203,7 @@ it.each(['source', 'render', 'publish'] as const)('cancels during %s and removes
   { signal: controller.signal, report: update => {
     if (update.phase === phase && update.completed! > 0) controller.abort()
   } })).rejects.toMatchObject({ name: 'AbortError' })
-  expect(await readdir(root)).toEqual([basename(sourcePath)])
+  expect(await sessionFiles()).toEqual([basename(sourcePath)])
   expect((await readFile(sourcePath)).equals(bytes)).toBe(true)
 })
 
@@ -119,12 +218,12 @@ it('cancels streamed publication when hard links are unavailable and removes the
     { signal: controller.signal, report: update => {
       if (update.phase === 'publish' && update.message.startsWith('Saving') && update.completed! > 0) controller.abort()
     } })).rejects.toMatchObject({ name: 'AbortError' })
-    expect(await readdir(root)).toEqual([basename(sourcePath)])
+    expect(await sessionFiles()).toEqual([basename(sourcePath)])
     expect((await readFile(sourcePath)).equals(bytes)).toBe(true)
   } finally { vi.mocked(fileSystem.link).mockImplementation(originalLink) }
 })
 
-it('shares verified stereo media between concurrent sends and keeps separate hidden transfer records', async () => {
+it('shares verified stereo media and one registry between concurrent sends', async () => {
   const { sourcePath } = await stereo()
   const destination = join(root, 'Audio Files')
   await fileSystem.mkdir(destination)
@@ -136,12 +235,13 @@ it('shares verified stereo media between concurrent sends and keeps separate hid
   const paths = [...a.files, ...b.files].map(file => file.path)
   expect(new Set(paths).size).toBe(2)
   expect(b.files).toEqual(a.files)
-  expect(b.folder).not.toBe(a.folder)
+  expect(b.folder).toBe(a.folder)
+  expect(b.id).not.toBe(a.id)
   for (const path of paths) expect(dirname(path)).toBe(destination)
   expect(a.files[0].path).toMatch(/\.L\.wav$/)
   expect(a.files[1].path).toMatch(/\.R\.wav$/)
-  expect(basename(a.folder)).toMatch(/^\.slip-sound-/)
-  expect(await readdir(a.folder)).toEqual(['transfer.json'])
+  expect(basename(a.folder)).toBe('.slip-sound')
+  expect(await readdir(a.folder)).toEqual([TRANSFER_REGISTRY])
   expect((await readdir(destination)).filter(name => name.endsWith('.wav'))).toHaveLength(2)
   for (const file of [...a.files, ...b.files]) expect(await readMediaIdentity(file.path)).toEqual({ bytes: file.bytes, sha256: file.sha256 })
 })
@@ -199,8 +299,8 @@ it('preserves the previous interleaved UID when a mono target is the first desti
   const interleaved = await prepareProToolsTransfer({ ...request,
     profile: { ...request.profile, channels: 'interleaved' } }, root)
   expect(basename(interleaved.files[0].path)).toContain(`_${legacyInterleavedKey.slice(0, 12)}.wav`)
-  const splitManifest = JSON.parse(await readFile(join(split.folder, 'transfer.json'), 'utf8'))
-  const interleavedManifest = JSON.parse(await readFile(join(interleaved.folder, 'transfer.json'), 'utf8'))
+  const splitManifest = transferRecord(split)
+  const interleavedManifest = transferRecord(interleaved)
   expect(splitManifest.mediaKey).toBe(interleavedManifest.mediaKey)
   expect(splitManifest.profile.channels).toBe('split-mono')
   expect(interleavedManifest.profile.channels).toBe('interleaved')
@@ -238,6 +338,12 @@ it('reuses both stereo representations after Pro Tools appends and rewrites impo
   }
   expect((await readdir(destination)).filter(name => name.endsWith('.wav'))).toHaveLength(3)
   expect(await readFile(sourcePath)).toEqual(bytes)
+  const db = new DatabaseSync(join(interleaved.folder, TRANSFER_REGISTRY), { readOnly: true })
+  try {
+    expect(db.prepare('SELECT count(*) AS n FROM media').get()!.n).toBe(2)
+    expect(db.prepare('SELECT count(DISTINCT media_key) AS n FROM media').get()!.n).toBe(1)
+    expect(db.prepare('SELECT count(*) AS n FROM transfers').get()!.n).toBe(8)
+  } finally { db.close() }
 })
 
 it('reuses imported media after restart using a fresh render as proof and current fingerprints for handoff', async () => {
@@ -294,7 +400,8 @@ it.each([
   const second = await prepareProToolsTransfer({ ...request, varispeed: effects.varispeed ?? 1,
     sumToMono: effects.sumToMono ?? false }, root, undefined, { report: update => updates.push(update) })
   expect(second.files).toEqual(first.files)
-  expect(second.folder).not.toBe(first.folder)
+  expect(second.folder).toBe(first.folder)
+  expect(second.id).not.toBe(first.id)
   expect(updates.some(update => update.phase === 'render')).toBe(false)
   expect(updates.some(update => update.message.startsWith('Checking reusable'))).toBe(true)
   expect(updates.some(update => update.phase === 'publish' && update.completed === first.files[0].bytes)).toBe(true)
@@ -313,8 +420,73 @@ it('reuses full handles for another source region and records the new clip bound
   expect(second.outputFrames).toBe(1600)
   expect(first.clipRegion).toEqual({ startFrame: 100, endFrame: 800 })
   expect(second.clipRegion).toEqual({ startFrame: 900, endFrame: 1400 })
-  expect(JSON.parse(await readFile(join(first.folder, 'transfer.json'), 'utf8')).clipRegion).toEqual(first.clipRegion)
-  expect(JSON.parse(await readFile(join(second.folder, 'transfer.json'), 'utf8')).clipRegion).toEqual(second.clipRegion)
+  expect(transferRecord(first).clipRegion).toEqual(first.clipRegion)
+  expect(transferRecord(second).clipRegion).toEqual(second.clipRegion)
+})
+
+it.each([
+  { layout: 'interleaved', varispeed: 1, sumToMono: false },
+  { layout: 'split-mono', varispeed: 0.5, sumToMono: false },
+  { layout: 'interleaved', varispeed: 0.5, sumToMono: true }
+] as const)('keeps trimmed selections distinct from full-handle media and reuses identical cuts: %j', async options => {
+  const { sourcePath, bytes } = await stereo()
+  const request: ProToolsTransferRequest = {
+    sourcePath, preserveHandles: true, region: { start: 137 / 48000, end: 651 / 48000 },
+    profile: { sampleRate: 48000, bitDepth: 16, channels: options.layout },
+    varispeed: options.varispeed, sumToMono: options.sumToMono
+  }
+  const whole = await prepareProToolsTransfer(request, root)
+  const cut = await prepareProToolsTransfer({ ...request, preserveHandles: false }, root)
+  expect(whole.outputFrames).toBe(1600 / options.varispeed)
+  expect(whole.clipRegion).toBeDefined()
+  expect(Math.abs(cut.outputFrames - 514 / options.varispeed)).toBeLessThanOrEqual(1)
+  expect(cut.clipRegion).toBeUndefined()
+  expect(cut.files.every(file => whole.files.every(original => original.path !== file.path))).toBe(true)
+  expect(transferRecord(cut).preserveHandles).toBe(false)
+  for (const file of cut.files) {
+    const data = wavChannels(await readFile(file.path)).get('data')!
+    expect(data.length).toBe(cut.outputFrames * file.channels * 2)
+    if (options.varispeed === 1)
+      expect(data).toEqual(wavChannels(bytes).get('data')!.subarray(137 * 4, 651 * 4))
+  }
+
+  const updates: ProToolsProgressUpdate[] = []
+  const repeated = await prepareProToolsTransfer({ ...request, preserveHandles: false }, root, undefined,
+    { report: update => updates.push(update) })
+  expect(repeated.files).toEqual(cut.files)
+  expect(updates.some(update => update.phase === 'render')).toBe(false)
+  const moved = await prepareProToolsTransfer({ ...request, preserveHandles: false,
+    region: { start: 651 / 48000, end: 1165 / 48000 } }, root)
+  expect(moved.files[0].path).not.toBe(cut.files[0].path)
+  expect(moved.files[0].sha256).not.toBe(cut.files[0].sha256)
+  const restored = await prepareProToolsTransfer(request, root)
+  expect(restored.files).toEqual(whole.files)
+  expect(restored.clipRegion).toEqual(whole.clipRegion)
+  expect(transferRecord(restored).preserveHandles).toBe(true)
+  expect(await readFile(sourcePath)).toEqual(bytes)
+}, 15000)
+
+it('reuses the same trimmed selection after PT metadata changes and a restart without adopting full media', async () => {
+  const { sourcePath, bytes } = await stereo()
+  const request: ProToolsTransferRequest = {
+    sourcePath, region: { start: 137 / 48000, end: 651 / 48000 },
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' }
+  }
+  const whole = await prepareProToolsTransfer({ ...request, preserveHandles: true }, root)
+  const cut = await prepareProToolsTransfer({ ...request, preserveHandles: false }, root)
+  const imported = afterProToolsSpot(await readFile(cut.files[0].path), 1)
+  await writeFile(cut.files[0].path, imported)
+  vi.resetModules()
+  const restarted = await import('./proToolsTransfer')
+  const repeated = await restarted.prepareProToolsTransfer({ ...request, preserveHandles: false }, root)
+  expect(repeated.files[0].path).toBe(cut.files[0].path)
+  expect(repeated.files[0].path).not.toBe(whole.files[0].path)
+  expect(repeated.outputFrames).toBe(514)
+  expect(repeated.clipRegion).toBeUndefined()
+  await expect(assertMediaIdentity(repeated.files[0].path, repeated.files[0])).resolves.toBeDefined()
+  expect(await readFile(repeated.files[0].path)).toEqual(imported)
+  expect(await readFile(sourcePath)).toEqual(bytes)
+  expect((await readdir(root)).filter(name => name.endsWith('.wav'))).toHaveLength(3)
 })
 
 it.each([
@@ -336,12 +508,18 @@ it.each([
   expect(await readFile(first.files[0].path)).toEqual(original)
 })
 
-it('keeps the media UID stable across restart and verifies existing WAVs without trusting disk manifests', async () => {
+it('keeps the media UID stable across restart without trusting stored registry fingerprints', async () => {
   const { sourcePath } = await stereo()
   const request: ProToolsTransferRequest = { sourcePath, preserveHandles: true, region: null,
     profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
   const first = await prepareProToolsTransfer(request, root)
-  await writeFile(join(first.folder, 'transfer.json'), 'untrusted or corrupt manifest')
+  const db = new DatabaseSync(join(first.folder, TRANSFER_REGISTRY))
+  try {
+    const row = db.prepare('SELECT id, details FROM media').get()!
+    const details = JSON.parse(row.details as string)
+    details.files[0].sha256 = '0'.repeat(64)
+    db.prepare('UPDATE media SET details=? WHERE id=?').run(JSON.stringify(details), row.id)
+  } finally { db.close() }
   vi.resetModules()
   const restarted = await import('./proToolsTransfer')
   const updates: ProToolsProgressUpdate[] = []
@@ -378,7 +556,85 @@ it('rebuilds missing session media with the same UID and leaves previous transfe
   const second = await prepareProToolsTransfer(request, root)
   expect(second.files).toEqual(first.files)
   await expect(readMediaIdentity(second.files[0].path)).resolves.toEqual({ bytes: first.files[0].bytes, sha256: first.files[0].sha256 })
-  expect(await readdir(first.folder)).toEqual(['transfer.json'])
+  expect(await readdir(first.folder)).toEqual([TRANSFER_REGISTRY])
+  expect(transferRecord(first).files).toEqual(transferRecord(second).files)
+})
+
+it('finds a verified collision replacement through the registry after restart', async () => {
+  const { sourcePath } = await stereo()
+  const request: ProToolsTransferRequest = { sourcePath, preserveHandles: true, region: null,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
+  const first = await prepareProToolsTransfer(request, root)
+  const changed = await readFile(first.files[0].path)
+  changed[changed.length - 1] ^= 1
+  await writeFile(first.files[0].path, changed)
+  const replacement = await prepareProToolsTransfer(request, root)
+  expect(replacement.files[0].path).not.toBe(first.files[0].path)
+  vi.resetModules()
+  const restarted = await import('./proToolsTransfer')
+  const repeated = await restarted.prepareProToolsTransfer(request, root)
+  expect(repeated.files).toEqual(replacement.files)
+  expect(await readFile(first.files[0].path)).toEqual(changed)
+  expect((await readdir(root)).filter(name => name.endsWith('.wav'))).toHaveLength(3)
+})
+
+it('rejects forged registry locations and verifies media independently of stored identities', async () => {
+  const { sourcePath } = await stereo()
+  const request: ProToolsTransferRequest = { sourcePath, preserveHandles: true, region: null,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
+  const first = await prepareProToolsTransfer(request, root)
+  const changed = await readFile(first.files[0].path)
+  changed[changed.length - 1] ^= 1
+  await writeFile(first.files[0].path, changed)
+  const db = new DatabaseSync(join(first.folder, TRANSFER_REGISTRY))
+  try {
+    const row = db.prepare('SELECT id, details FROM media').get()!
+    const record = JSON.parse(row.details as string)
+    record.files[0] = { ...record.files[0], ...await readMediaIdentity(first.files[0].path),
+      path: '../' + basename(first.files[0].path) }
+    db.prepare('UPDATE media SET details=? WHERE id=?').run(JSON.stringify(record), row.id)
+  } finally { db.close() }
+  vi.resetModules()
+  const restarted = await import('./proToolsTransfer')
+  const second = await restarted.prepareProToolsTransfer(request, root)
+  expect(second.files[0].path).not.toBe(first.files[0].path)
+  expect(second.files[0].sha256).toBe(first.files[0].sha256)
+  expect(await readFile(first.files[0].path)).toEqual(changed)
+})
+
+it.each([false, true])('rolls back a failed registry commit without deleting reused media: %s', async reuse => {
+  const { sourcePath, bytes } = await stereo()
+  const request: ProToolsTransferRequest = { sourcePath, preserveHandles: true, region: null,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
+  const first = reuse ? await prepareProToolsTransfer(request, root) : undefined
+  const commit = vi.spyOn(ProToolsTransferRegistry.prototype, 'commit').mockImplementationOnce(() => {
+    throw new Error('Registry write failed')
+  })
+  try {
+    await expect(prepareProToolsTransfer(request, root)).rejects.toThrow('Registry write failed')
+  } finally { commit.mockRestore() }
+  if (first) {
+    await expect(assertMediaIdentity(first.files[0].path, first.files[0])).resolves.toBeDefined()
+    expect(transferRecord(first).files[0].path).toBe(basename(first.files[0].path))
+  }
+  expect(await readFile(sourcePath)).toEqual(bytes)
+  expect((await readdir(root)).filter(name => name.endsWith('.wav'))).toHaveLength(first ? 2 : 1)
+  const db = new DatabaseSync(join(root, '.slip-sound', TRANSFER_REGISTRY), { readOnly: true })
+  try { expect(db.prepare('SELECT count(*) AS n FROM transfers').get()!.n).toBe(first ? 1 : 0) }
+  finally { db.close() }
+  expect(await readdir(join(root, '.slip-sound'))).toEqual([TRANSFER_REGISTRY])
+})
+
+it('uses the new registry without altering legacy transfer folders or media', async () => {
+  const { sourcePath } = await stereo()
+  const legacy = join(root, '.slip-sound-old-transfer')
+  await fileSystem.mkdir(legacy)
+  await writeFile(join(legacy, 'transfer.json'), 'legacy transfer information')
+  const transfer = await prepareProToolsTransfer({ sourcePath, region: null,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }, root)
+  expect(transfer.folder).toBe(join(root, '.slip-sound'))
+  expect(await readFile(join(legacy, 'transfer.json'), 'utf8')).toBe('legacy transfer information')
+  expect(await readdir(transfer.folder)).toEqual([TRANSFER_REGISTRY])
 })
 
 it('keeps reusable media inside the current session rather than referencing another session folder', async () => {
@@ -444,7 +700,7 @@ it('allows a queued send to succeed after cancelling its predecessor without reu
   if (tasks[1].status !== 'fulfilled') throw tasks[1].reason
   await expect(assertMediaIdentity(tasks[1].value.files[0].path, tasks[1].value.files[0])).resolves.toBeDefined()
   expect((await readdir(root)).filter(name => name.endsWith('.wav'))).toHaveLength(2)
-  expect((await readdir(root)).filter(name => name.startsWith('.slip-transfer-'))).toEqual([])
+    expect(await readdir(tasks[1].value.folder)).toEqual([TRANSFER_REGISTRY])
 })
 
 it('does not regenerate a transfer from different media at the original source path', async () => {
@@ -489,7 +745,7 @@ it('rolls back its own partially published channels without overwriting an exist
       profile: { sampleRate: 48000, bitDepth: 16, channels: 'split-mono' }, region: null }, root)).rejects.toThrow('Disk publication failed')
     expect(await readFile(collision, 'utf8')).toBe('existing user media')
     await expect(fileSystem.stat(first)).rejects.toThrow()
-    expect((await readdir(root)).sort()).toEqual([basename(sourcePath), basename(collision)].sort())
+    expect((await sessionFiles()).sort()).toEqual([basename(sourcePath), basename(collision)].sort())
   } finally { publication.mockReset().mockImplementation(originalLink) }
 })
 
@@ -505,12 +761,11 @@ it('cuts exact source samples, verifies the BWF placement and leaves the source 
   expect(chunks.get('data')!.equals(bytes.subarray(44 + 137 * 4, 44 + 651 * 4))).toBe(true)
   expect(chunks.get('bext')?.readBigUInt64LE(338)).toBe(172800013n)
   expect((await readFile(sourcePath)).equals(bytes)).toBe(true)
-  const manifest = JSON.parse(await readFile(join(transfer.folder, 'transfer.json'), 'utf8'))
+  const manifest = transferRecord(transfer)
   expect(manifest.spot).toMatchObject({ mode: 'manual-bwf', unit: 'samples-since-midnight', ...spot })
-  expect(manifest.schema).toBe(2)
-  expect(manifest.files[0].path).toBe('../' + basename(transfer.files[0].path))
+  expect(manifest.files[0].path).toBe(basename(transfer.files[0].path))
   expect(dirname(transfer.files[0].path)).toBe(root)
-  expect(await readdir(transfer.folder)).toEqual(['transfer.json'])
+  expect(await readdir(transfer.folder)).toEqual([TRANSFER_REGISTRY])
 }, 15000)
 
 it('prepares stereo as .L then .R for a mono target without changing channel levels', async () => {
@@ -569,7 +824,7 @@ it.each([
   }
   for (const [i, file] of transfer.files.entries()) expect(await readFile(file.path)).toEqual(original[i])
   expect(await readFile(sourcePath)).toEqual(bytes)
-  const manifest = JSON.parse(await readFile(join(adapted.folder, 'transfer.json'), 'utf8'))
+  const manifest = transferRecord(adapted)
   expect(manifest.clipRegion).toEqual({ startFrame: 274, endFrame: 1302 })
 }, 15000)
 
@@ -588,7 +843,7 @@ it('rejects a region outside the complete source without publishing a bundle', a
   await expect(prepareProToolsTransfer({ sourcePath,
     profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' },
     region: { start: 0.01, end: 4 }, preserveHandles: true }, root)).rejects.toThrow('source region')
-  expect((await readdir(root)).sort()).toEqual(before)
+  expect((await sessionFiles()).sort()).toEqual(before)
 })
 
 it.each([3, 8])('prepares %s-channel audio as split mono for a mono track in source order at unity gain', async channels => {
@@ -660,7 +915,8 @@ it('publishes unique whole-file transfers and leaves no bundle on failure', asyn
   const [a, b] = await Promise.all([
     prepareProToolsTransfer(request, root), prepareProToolsTransfer(request, root)
   ])
-  expect(a.folder).not.toBe(b.folder)
+  expect(a.folder).toBe(b.folder)
+  expect(a.id).not.toBe(b.id)
   expect(a.outputFrames).toBe(1600)
   const before = (await readdir(root)).sort()
   await expect(prepareProToolsTransfer({ ...request, region: { start: 0.001, end: 4 } }, root)).rejects.toThrow('region')
@@ -691,7 +947,7 @@ it.each(['interleaved', 'split-mono'] as const)('sums eight channels to a single
     expect(data.readIntLE(frame * 3, 3) / 8388608).toBeCloseTo(0.45, 5)
   }
   expect((await readFile(sourcePath)).equals(original)).toBe(true)
-  const manifest = JSON.parse(await readFile(join(transfer.folder, 'transfer.json'), 'utf8'))
+  const manifest = transferRecord(transfer)
   expect(manifest.sumToMono).toBe(true)
 }, 15000)
 

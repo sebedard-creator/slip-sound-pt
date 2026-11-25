@@ -1,5 +1,6 @@
 import { createSignal, createEffect, Show } from 'solid-js'
 import type { McpStatus } from '../../../preload/index'
+import { APP_NAME, APP_VERSION } from '../../../shared/appInfo'
 import { Modal } from './ui/Modal'
 import { Switch } from './ui/Switch'
 import { Badge } from './ui/Badge'
@@ -50,11 +51,12 @@ export default function SettingsModal(props: { isOpen: boolean; onClose: () => v
       id="settings-modal"
       isOpen={props.isOpen}
       onClose={props.onClose}
-      title="Workstation Settings"
+      title={`${APP_NAME} Settings`}
       icon={<Settings size={15} />}
       width="540px"
       footer={
-        <div id="settings-modal-footer" class="w-full flex justify-end">
+        <div id="settings-modal-footer" class="w-full flex items-center justify-between gap-2">
+          <span class="text-sm font-mono text-[var(--text-muted)]">{APP_NAME} {APP_VERSION}</span>
           <Button id="settings-modal-btn-done" variant="default" size="sm" onClick={props.onClose}>
             Done
           </Button>

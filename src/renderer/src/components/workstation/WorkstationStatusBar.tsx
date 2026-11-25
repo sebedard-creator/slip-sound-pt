@@ -1,7 +1,8 @@
 import { Show } from 'solid-js'
 import type { SoundRow } from '../../../../preload/index'
 import { Badge } from '../ui/Badge'
-import { DatabaseIcon, FileAudioIcon, ZapIcon } from '../icons'
+import { IconButton } from '../ui/IconButton'
+import { DatabaseIcon, FileAudioIcon, HelpCircleIcon, ZapIcon } from '../icons'
 
 export interface WorkstationStatusBarProps {
   folder: { folder: string; count: number } | null
@@ -11,6 +12,7 @@ export interface WorkstationStatusBarProps {
   selectionProgress?: { done: number; total: number }
   autoPlay: boolean
   onToggleAutoPlay: () => void
+  onOpenHelp: () => void
   selectedRow: SoundRow | null
 }
 
@@ -117,6 +119,16 @@ export function WorkstationStatusBar(props: WorkstationStatusBarProps) {
           />
           <span class="hidden xl:inline">Auto-play: {props.autoPlay ? 'ON' : 'OFF'}</span>
         </button>
+        <IconButton
+          id="status-bar-quick-help-btn"
+          size="xs"
+          aria-label="Quick Help"
+          aria-haspopup="dialog"
+          tooltip="Quick Help (? / F1)"
+          onClick={props.onOpenHelp}
+        >
+          <HelpCircleIcon size={15} />
+        </IconButton>
       </div>
     </footer>
   )

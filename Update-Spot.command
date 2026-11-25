@@ -14,17 +14,23 @@ fail() { printf '\nErreur : %s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = Darwin ] || fail 'Lancez ce script sur le Mac.'
 [ "$(uname -m)" = x86_64 ] || fail 'Cette compilation cible les Mac Intel.'
 source_root="$(cd "$(dirname "$0")" && pwd)"
+app_name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["productName"])' "$source_root/package.json")"
 cache_root="$HOME/Library/Caches/SlipSound-Monterey"
 build_root="${1:-}"
+latest_archive=""
 if [ -z "$build_root" ]; then
   # Reuse the most recently packaged build, ignoring incomplete attempts.
   for candidate in "$cache_root"/build.*; do
-    candidate_archive="$candidate/installer-stage/Slip Sound Beta.app/Contents/Resources/app.asar"
+    candidate_archive="$candidate/installer-stage/$app_name.app/Contents/Resources/app.asar"
+    if [ ! -f "$candidate_archive" ]; then
+      candidate_archive="$candidate/installer-stage/Slip Sound Beta.app/Contents/Resources/app.asar"
+    fi
     [ -f "$candidate_archive" ] || continue
     [ -f "$candidate/ffmpeg-build/ffmpeg-6.1.1/ffmpeg" ] || continue
     [ -x "$candidate/toolchain/node-v22.23.5-darwin-x64/bin/node" ] || continue
-    if [ -z "$build_root" ] || [ "$candidate_archive" -nt "$build_root/installer-stage/Slip Sound Beta.app/Contents/Resources/app.asar" ]; then
+    if [ -z "$build_root" ] || [ "$candidate_archive" -nt "$latest_archive" ]; then
       build_root="$candidate"
+      latest_archive="$candidate_archive"
     fi
   done
   [ -n "$build_root" ] || fail 'Aucun build complet en cache. Lancez Build-Monterey.command ou indiquez le dossier existant en argument.'
@@ -33,8 +39,12 @@ fi
 cache_root="$(cd "$cache_root" && pwd -P)"
 build_root="$(cd "$build_root" && pwd -P)"
 [ "$(dirname "$build_root")" = "$cache_root" ] || fail 'Le dossier doit être dans le cache SlipSound-Monterey.'
-case "$(basename "$build_root")" in build.*) ;; *) fail 'Le dossier doit être un build Slip Sound.' ;; esac
-application="$build_root/installer-stage/Slip Sound Beta.app"
+case "$(basename "$build_root")" in build.*) ;; *) fail 'Le dossier doit être un build Slip Sound PT.' ;; esac
+application="$build_root/installer-stage/$app_name.app"
+legacy_application="$build_root/installer-stage/Slip Sound Beta.app"
+if [ -d "$application" ] && [ -d "$legacy_application" ]; then
+  fail 'Deux applications sont présentes dans installer-stage. Conservez un seul build avant de relancer.'
+fi
 ffmpeg="$build_root/ffmpeg-build/ffmpeg-6.1.1/ffmpeg"
 [ -f "$ffmpeg" ] || fail 'FFmpeg compilé est introuvable.'
 [ -x "$build_root/toolchain/node-v22.23.5-darwin-x64/bin/node" ] || fail 'La version locale de Node est introuvable.'
@@ -43,7 +53,7 @@ exec > >(tee "$build_root/update-spot.log") 2>&1
 printf 'Mise à jour du build existant : %s\n' "$build_root"
 # Remove obsolete source files when reusing a previous build directory.
 /usr/bin/rsync -a --delete "$source_root/src/" "$build_root/src/"
-tar -C "$source_root" -cf - ptsl-local build/beta/build-ffmpeg.sh build/beta/package-macos.py build/beta/verify-release.cjs build/entitlements.mac.plist \
+tar -C "$source_root" -cf - ptsl-local build/beta/build-ffmpeg.sh build/beta/package-macos.py build/beta/test-package-macos.py build/beta/verify-release.cjs build/entitlements.mac.plist \
   | tar -C "$build_root" -xf -
 cp "$source_root/package.json" "$source_root/package-lock.json" "$build_root/"
 cd "$build_root"
@@ -61,12 +71,14 @@ cp "$ffmpeg" node_modules/ffmpeg-static/ffmpeg
 npm run typecheck
 npm test
 npx --no-install electron-vite build --outDir out-mac-beta
-if [ ! -d "$application" ]; then
+python3 build/beta/test-package-macos.py
+if [ ! -d "$application" ] && [ ! -d "$legacy_application" ]; then
   mkdir -p "$build_root/installer-stage"
   python3 build/beta/package-macos.py "$build_root/installer-stage" "$ffmpeg"
 else
-python3 - "$application" "$ffmpeg" <<'PY'
-import plistlib
+existing_application="$application"
+if [ ! -d "$existing_application" ]; then existing_application="$legacy_application"; fi
+python3 - "$existing_application" "$ffmpeg" <<'PY'
 import runpy
 import shutil
 import sys
@@ -74,27 +86,21 @@ from pathlib import Path
 
 packager = runpy.run_path("build/beta/package-macos.py")
 app = Path(sys.argv[1])
-plist = app / "Contents/Info.plist"
-info = plistlib.loads(plist.read_bytes())
-if info.get("CFBundleIdentifier") != "org.slipsound.beta":
-    raise RuntimeError("The staged application is not Slip Sound Beta")
-info["NSAppleEventsUsageDescription"] = "Slip Sound sends prepared audio to the selected track and edit insertion in Pro Tools."
-plist.write_bytes(plistlib.dumps(info))
+app = packager["pack_application"](app, Path("out-mac-beta"))
 shutil.copy2("ptsl-local/spot.cjs", app / "Contents/Resources/pro-tools-spot.cjs")
-packager["pack_application"](app, Path("out-mac-beta"))
 packager["finalize_app"](app, Path(sys.argv[2]))
 PY
 fi
 codesign --verify --deep --strict "$application"
-ELECTRON_RUN_AS_NODE=1 "$application/Contents/MacOS/Slip Sound Beta" \
+ELECTRON_RUN_AS_NODE=1 "$application/Contents/MacOS/$app_name" \
   -e 'const {DatabaseSync}=require("node:sqlite"); const db=new DatabaseSync(":memory:"); db.close(); console.log("Electron / SQLite OK")'
 if [ ! -e "$build_root/installer-stage/Applications" ] && [ ! -L "$build_root/installer-stage/Applications" ]; then
   ln -s /Applications "$build_root/installer-stage/Applications"
 fi
 mkdir -p "$HOME/Downloads"
 version="$(node -p 'require("./package.json").version')"
-image="$HOME/Downloads/Slip-Sound-Seb-$version-macOS-Intel-$(date +%Y%m%d-%H%M%S).dmg"
-hdiutil create -volname 'Slip Sound Spot 2024 Intel' -srcfolder installer-stage -format UDZO "$image"
+image="$HOME/Downloads/${app_name// /-}-$version-macOS-Intel-$(date +%Y%m%d-%H%M%S).dmg"
+hdiutil create -volname "$app_name" -srcfolder installer-stage -format UDZO "$image"
 shasum -a 256 "$image" > "$image.sha256"
 printf '\nImage créée : %s\nJournal : %s/update-spot.log\n' "$image" "$build_root"
 if ! (mkdir -p "$source_root/Resultats-Mac" && \

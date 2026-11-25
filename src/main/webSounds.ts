@@ -1,4 +1,5 @@
 import type { WebSound, WebSoundPage, WebSoundSource } from '../shared/webSounds'
+import { APP_VERSION } from '../shared/appInfo'
 
 const pageSize = 20
 
@@ -21,7 +22,7 @@ function audioPreview(value: string | undefined): string | undefined {
 async function requestJson<T>(url: URL): Promise<T> {
   const response = await fetch(url, {
     signal: AbortSignal.timeout(12_000),
-    headers: { 'User-Agent': 'SlipSound/2.3 (https://github.com/stuyk/slip-sound)', Accept: 'application/json' }
+    headers: { 'User-Agent': `SlipSoundPT/${APP_VERSION} (https://github.com/sebedard-creator/slip-sound-pt)`, Accept: 'application/json' }
   })
   if (response.status === 429) throw new Error('Search limit reached. Try again in a moment.')
   if (!response.ok) throw new Error(`The search provider returned HTTP ${response.status}.`)

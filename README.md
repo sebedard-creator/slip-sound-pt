@@ -1,97 +1,82 @@
-# Slip Sound Seb
+# Slip Sound PT
 
-A local sound-effects library manager for fast searching, multichannel auditioning and direct Pro Tools placement on Intel Macs.
+A sound-effects library manager for audio post-production: search local soundbanks, audition multichannel audio, edit WAV/BWF metadata and spot sounds directly into Pro Tools.
 
-**Version 1.0.1 · Beta.** See [Releases](https://github.com/sebedard-creator/slip-sound-seb/releases) for available builds.
+**Version 1.1.0** · [Download for macOS Intel](https://github.com/sebedard-creator/slip-sound-pt/releases/tag/v1.1.0) · [Changelog](CHANGELOG.md)
 
-![Slip Sound Seb: local-library search, metadata columns and waveform audition](docs/images/slip-sound-seb.png)
+![Local library search, metadata columns and stereo waveform preview](docs/images/slip-sound-pt-library.png)
 
-## Library browsing and metadata
+## Local libraries and search
 
-- **Large libraries.** Indexed SQLite catalogs and virtualized results support 600,000+ sounds. Initial indexing can be lengthy; later searches use the catalog.
-- **Library management.** Add, open, reconnect or remove libraries through **File → Libraries**. Offline catalogs remain searchable; playback requires available media.
-- **Incremental rescanning.** **Reindex Library** adds files and refreshes changed metadata, preserving existing records and Popularity.
-- **Embedded metadata.** Read-only BWF, iXML, UCS, Soundminer SMED and legacy ID3 support extracts Description, Category, Library and Source. Categories use embedded metadata; source audio is not rewritten.
-- **Split sources.** Complete, compatible `.L/.R` stereo and `.L/.R/.C/.LFE/.Ls/.Rs` 5.1 WAV sets appear as one sound, retaining channel order.
+- Indexed SQLite catalogs and virtualized results, used with **620,000+ sounds**. Incremental reindexing preserves existing records and Popularity.
+- Description, Category, Library and Source from BWF, iXML, UCS, Soundminer SMED and legacy ID3 metadata. Categories come from the files.
+- Sortable, resizable columns; double-click a boundary to fit loaded results. Mono, Stereo and Poly filters, continuous scrolling and complete Home/End navigation.
+- Compatible stereo and 5.1 split WAV sets appear as one sound. Offline catalogs remain searchable; source media is required for playback and editing.
 
-The charcoal interface displays sortable, resizable columns: **Channel, Description, Category, Library, Duration, Popularity, Source and Filename**. Double-click a boundary to fit loaded results. Duration uses `mm:ss`; Home and End reach the first and last match across all pages.
-
-Library removal requires confirmation. Optional catalog deletion clears the index and Popularity while preserving audio files.
-
-## Search
-
-Search covers **Description, Category, Library, Source**, filenames and folders, with grouped boolean expressions:
+Search covers metadata, filenames and folders, ignoring case and accents. Automatic search starts after four characters; **Enter** accepts shorter queries.
 
 ```text
-(outdoor*, exterior, exterieur*, "ext") passby
+(outdoor*, exterior, exterieur*, "ext") (walla*, voix*, audience*, crowd)
 ```
 
-This requires `passby` and at least one alternative from the group.
-
-| Syntax                                       | Meaning                                                    |
-| -------------------------------------------- | ---------------------------------------------------------- |
-| `car passby` or `car AND passby`             | Both terms are required, in any order.                     |
-| `(crowd, audience)` or `(crowd OR audience)` | Either alternative can match.                              |
-| `crowd*`                                     | Matches word beginnings, including `crowds` and `crowded`. |
-| `"crowd"`                                    | Matches the complete word, excluding `crowds`.             |
-| `"pass by"`                                  | Matches consecutive words in that order.                   |
-| `passby NOT truck`                           | Requires the first term and excludes the second.           |
-
-Bare words already match prefixes: `crowd` equals `crowd*`. Case and accents are ignored; wildcards work at word ends. Incomplete expressions show inline guidance.
-
-Search runs automatically after four characters; **Enter** accepts shorter queries. **F** focuses search outside text fields; **⌘F / Ctrl+F** works throughout SS. New queries reset varispeed to 0%.
+Spaces or `AND` require both terms; commas or `OR` match alternatives. Parentheses group expressions. Bare words and trailing `*` match prefixes; quotes match complete words or consecutive phrases. `-` or `NOT` excludes terms and groups: `roomtone -(light hum)` excludes results containing both words, in any order.
 
 ## Audition and waveforms
 
-- **Multichannel display.** Up to eight separate waveform lanes, a vertically resizable dock, zoom and region selection.
-- **Readable quiet sounds.** Visual normalization improves visibility without changing audio levels. Compact library overviews can be cached; zoom detail is generated on demand.
-- **Long-file playback.** Windowed decoding starts playback without decoding the entire file. Initial digital silence is skipped; quiet attacks, internal pauses and manual seeks are preserved.
-- **Controlled autoplay.** Browsing can autoplay. Waveform selection pauses playback; Play or Space auditions it explicitly. Multiple selection does not autoplay.
-- **Live controls.** Volume: **0–200%**, default 100%. Varispeed: **−99% to +100%**, normal speed 0%. **Option-click** resets either slider. Preview volume affects listening only.
-- **Sum to Mono.** Averages every channel, including LFE, with `1/N` gain. Varispeed and mono summing apply to audition, Pro Tools delivery and MCP exports.
+- Up to **eight separate waveform lanes**, normalized overviews, horizontal zoom, a resizable dock and vertical display gain for quiet detail. Visual gain does not change the audio.
+- Windowed decoding for long files and automatic initial digital-silence skipping, preserving quiet attacks and internal pauses.
+- Auto-play while browsing or clicking a waveform. Dragging selects a region without starting playback; selected regions and multiple selections suppress browsing autoplay.
+- **Volume:** 0–200%, listening only. **Varispeed:** −99% to +100%, applied live and to delivered audio. Option-click resets either slider; new searches reset varispeed.
+- **Sum to Mono** averages every channel with `1/N` gain. Compact waveform overviews can be prepared and cached.
 
-## Pro Tools delivery
+## Metadata editing
 
-**Prepare & Spot** sends a sound or region to the selected track and edit position in the active saved session. Persistent WAVs match the session's sample rate and bit depth and go directly into **Audio Files**.
+**⌘I / Ctrl+I**, or the result's context menu, opens the single-sound editor or **Batch Edit Metadata** for multiple selections.
 
-- **Handles and fill.** Full processed media remains available for extending handles. A Pro Tools time selection limits the visible region; short clips stop at their end without repetition or padding.
-- **Track-aware channels.** Matching multichannel tracks receive interleaved WAVs. Mono tracks receive stereo as `.L` then `.R`, or polyphonic channels as `_CH01`, `_CH02`, etc., overlaid at the same insertion. Sum to Mono delivers one averaged file instead.
-- **Smart transfer.** Identical sources and processing reuse verified media, with one stable base UID across interleaved/split representations. Content checks protect against same-name/same-size mismatches and accept Pro Tools metadata additions without duplicating unchanged audio.
-- **Progress and cancellation.** Progress and Cancel cover preparation before handoff. Target checks protect placement; verify uncertain results in Pro Tools before retrying.
-- **Usage tracking.** Each confirmed Spot increments local **Popularity** once, preserved across restarts and rescans. Successfully sent rows stay highlighted until SS restarts.
+Edit Description, Category, Library and Source in WAV/BWF files, including split members. Batch tools provide Set, Append/Prepend, field Copy, fixed-width numbering and character removal. Filename edits rename originals while preserving extensions, split suffixes, catalog IDs and Popularity.
 
-Generated names follow `Description_Category_Library_Source`, with a **150-character total limit** including processing/channel suffixes, ID and extension. Truncation prioritizes Source, Description, Library, then Category. Missing fields are omitted; the original filename stem is the fallback.
+Each **OK** updates a **Before / After** draft. Undo and Reset affect the draft; **Save** writes the originals, preserves audio samples and refreshes the index. Invalid values and naming collisions block Save. Stop finishes the current sound; completed saves remain applied.
 
-## Install and get started
+![Batch metadata tools with a paged Before and After preview](docs/images/slip-sound-pt-batch-edit.png)
 
-**Validated:** Intel Mac, macOS **12.7.6 Monterey**, Pro Tools Ultimate **2024.3.1**. Other configurations remain unvalidated.
+## Prepare & Spot
 
-1. Copy **Slip Sound Beta.app** from the Intel DMG into Applications; updates retain the existing bundle identity.
-2. Open **File → Libraries**, add a media folder and let the initial index complete.
-3. In a saved Pro Tools session, stop transport, enable **Link Track and Edit Selection** and **Link Timeline and Edit Selection**, select one track and set the edit cursor or time selection.
-4. Select a sound or region in SS and click **Prepare & Spot**. Allow macOS automation when prompted.
+**Prepare & Spot** — **⌘B / Ctrl+B** — sends a sound or waveform region to the selected Pro Tools track and edit position. Media matches the session's sample rate and bit depth and goes directly into **Audio Files**.
 
-Builds are ad hoc signed, not notarized; macOS may require **Open** or **Open Anyway**. Installers include no personal catalogs, settings or sounds. Updates retain existing application data.
+- **Handles or trimmed media.** Export as Region retains full processed media and editable handles by default. Disable it to create a selection-only WAV with a distinct identity.
+- **Selection fill.** A Pro Tools time selection limits the placed region. Short sounds stop at their end without repetition or padding.
+- **Channel-aware delivery.** Matching multichannel tracks receive interleaved media. Mono tracks receive stereo `.L/.R` or numbered poly channels stacked at the same position; Sum to Mono sends one averaged WAV.
+- **Verified Smart Transfer.** Reuse is based on content verification. Interleaved/split representations share a stable base UID; one hidden `.slip-sound` folder holds the transfer registry.
+- **Progress and usage.** Cancel preparation before handoff. Confirmed Spots increment persistent Popularity and mark sent rows until restart. Check uncertain placements in Pro Tools before retrying.
 
-## Optional integrations
+Generated filenames use Description, Category, Library and Source, with a **150-character total limit** including ID, processing/channel suffixes and extension.
 
-**Free Web** searches Openverse and Wikimedia Commons. The optional local **MCP server**, disabled by default, exposes library search, metadata and WAV/OGG export. Local indexing and audition work independently of these integrations.
+## Install and start
+
+**Tested:** Intel Mac, macOS **12.7.6 Monterey**, Pro Tools Ultimate **2024.3.1**. Other configurations are unvalidated.
+
+1. Download the [1.1.0 Intel DMG](https://github.com/sebedard-creator/slip-sound-pt/releases/tag/v1.1.0) and copy **Slip Sound PT.app** into Applications. Quit the previous application first.
+2. Add a soundbank in **Browse Local Libraries** and complete the initial index. **File → Close Library** returns to the library manager.
+3. In a saved Pro Tools session, stop transport, enable **Link Track and Edit Selection** and **Link Timeline and Edit Selection**, then select one audio track and a cursor or time selection.
+4. Select a sound and use **Prepare & Spot**. Allow macOS Automation when prompted.
+
+The app is ad hoc signed and not notarized; macOS may require **Open Anyway**. Installers contain no personal libraries, settings or audio. Upgrading from Slip Sound Beta preserves existing data and requires no reindex for the rename. Removing a library requires confirmation; optional catalog deletion never deletes source audio.
+
+**Quick Help**, beside Auto-play, documents controls and shortcuts. **Internet** searches Openverse and Wikimedia Commons. The optional **MCP server**, disabled by default, provides library search, metadata lookup and WAV/OGG export.
 
 ## Build from source
 
-On the Intel Mac, install Apple's Command Line Tools and Python 3, then run:
+On an Intel Mac with Apple's Command Line Tools and Python 3:
 
 ```bash
 bash Build-Monterey.command
 ```
 
-The script prepares the toolchain, builds FFmpeg, runs checks and creates a DMG in `~/Downloads`. Downloads require internet access. See the [Monterey guide](build/beta/MONTEREY.md) for toolchain setup and [large-catalog notes](specs/large-catalogs.md) for indexing details.
+Use `bash Update-Spot.command` to reuse an existing build and FFmpeg. Both scripts run checks and generate a DMG in Downloads. See the [Monterey guide](build/beta/MONTEREY.md), [processing notes](specs/processing.md) and [large-catalog notes](specs/large-catalogs.md).
 
-## License and origins
+## License and lineage
 
-Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
+Licensed under [GPL-3.0-or-later](LICENSE). This independent project builds on:
 
-Slip Sound Seb is maintained as an independent public repository. Its development builds on two projects:
-
-1. **[GuillaumeAZ/codex-audit-technique-slip-sound-projet](https://github.com/GuillaumeAZ/codex-audit-technique-slip-sound-projet)** — the direct parent fork, including local catalogs, metadata indexing and Pro Tools transfer groundwork.
-2. **[Stuyk/slip-sound](https://github.com/Stuyk/slip-sound)** — the original Slip Sound application, from which GuillaumeAZ's project was forked.
+1. [GuillaumeAZ/codex-audit-technique-slip-sound-projet](https://github.com/GuillaumeAZ/codex-audit-technique-slip-sound-projet) — the direct parent fork.
+2. [Stuyk/slip-sound](https://github.com/Stuyk/slip-sound) — the original application, from which the parent project was forked.

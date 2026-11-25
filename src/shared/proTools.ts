@@ -26,11 +26,12 @@ export interface ProToolsTransferRequest {
 
 export type QuickSpotRequest = Pick<
   ProToolsTransferRequest,
-  'sourcePath' | 'region' | 'varispeed' | 'sumToMono'
+  'sourcePath' | 'region' | 'varispeed' | 'sumToMono' | 'preserveHandles'
 >
 
 export interface ProToolsTransfer {
   id: string
+  // Shared session registry directory; id identifies this transfer within its database.
   folder: string
   files: { path: string; channels: number; channelMask: number; bytes: number; sha256: string }[]
   sourceSampleRate: number

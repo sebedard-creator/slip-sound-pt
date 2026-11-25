@@ -7,7 +7,7 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const asar = require('@electron/asar');
-const expected = require('../../package.json').version;
+const { version: expected, productName } = require('../../package.json');
 
 const personalNames = new Set(['prefs.json', 'processing-presets.json', 'mcp-connection.json', '.env', '.npmrc']);
 const personalFolders = new Set(['profile', 'profiles', 'catalogs', 'cache', 'audio files', 'drag exports']);
@@ -20,14 +20,15 @@ function checkPersonalPath(name) {
 }
 
 function inspectPayload(mount) {
-  const allowedVolumeEntries = new Set(['Slip Sound Beta.app', 'Applications', '.DS_Store', '.Trashes', '.fseventsd', '.Spotlight-V100']);
+  const allowedVolumeEntries = new Set([`${productName}.app`, 'Applications', '.DS_Store', '.Trashes', '.fseventsd', '.Spotlight-V100']);
   for (const name of fs.readdirSync(mount)) assert(allowedVolumeEntries.has(name), `Unexpected DMG entry: ${name}`);
   assert.equal(fs.readlinkSync(path.join(mount, 'Applications')), '/Applications');
-  const app = path.join(mount, 'Slip Sound Beta.app');
+  const app = path.join(mount, `${productName}.app`);
   const resources = path.join(app, 'Contents', 'Resources');
   const archive = path.join(resources, 'app.asar');
   const metadata = JSON.parse(asar.extractFile(archive, 'package.json').toString());
   assert.equal(metadata.version, expected, 'Packaged version must match the release source');
+  assert.equal(metadata.productName, productName, 'Packaged name must match the release source');
   const entries = asar.listPackage(archive).map(name => name.replaceAll('\\', '/').replace(/^\/+/, ''));
   for (const name of entries) {
     assert(['out', 'resources', 'node_modules', 'package.json'].includes(name.split('/')[0]), `Unexpected archive root: ${name}`);
@@ -51,7 +52,7 @@ function inspectPayload(mount) {
 async function emptyProfile(app) {
   const temporaryRoot = fs.realpathSync(os.tmpdir());
   const profile = fs.mkdtempSync(path.join(temporaryRoot, 'slip-sound-release-profile-'));
-  const executable = path.join(app, 'Contents', 'MacOS', 'Slip Sound Beta');
+  const executable = path.join(app, 'Contents', 'MacOS', productName);
   const environment = { ...process.env };
   delete environment.ELECTRON_RUN_AS_NODE;
   const child = spawn(executable, [`--user-data-dir=${profile}`, '--remote-debugging-port=0', '--disable-gpu'], {
