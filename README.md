@@ -2,7 +2,7 @@
 
 A sound-effects library manager for audio post-production. Search large local soundbanks, audition multichannel audio, find sounds with CLAP, edit metadata and spot directly into Pro Tools.
 
-**Version 1.2.0** · [Download for macOS Intel](https://github.com/sebedard-creator/slip-sound-pt/releases/tag/v1.2.0) · [Changelog](CHANGELOG.md) · [GPL-3.0-or-later](LICENSE)
+**Version 1.2.0** · [Download for macOS Intel](https://github.com/sebedard-creator/slip-sound-pt/releases/download/v1.2.0/Slip-Sound-PT-1.2.0-macOS-Intel.dmg) · [SHA-256](https://github.com/sebedard-creator/slip-sound-pt/releases/download/v1.2.0/Slip-Sound-PT-1.2.0-macOS-Intel.dmg.sha256) · [Release notes](https://github.com/sebedard-creator/slip-sound-pt/releases/tag/v1.2.0) · [Changelog](CHANGELOG.md) · [GPL-3.0-or-later](LICENSE)
 
 ![Local library with Boolean search, macros, metadata columns, waveforms and Spectral](docs/images/slip-sound-pt-library.png)
 
@@ -115,7 +115,7 @@ Click a screenshot to view it at full size.
 
 **Validated configuration:** Intel Mac, **macOS 12.7.6 Monterey**, **Pro Tools Ultimate 2024.3.1**. Other configurations are unvalidated; Windows/Linux build targets exist, but direct Pro Tools integration is validated on macOS Intel.
 
-1. Download the [1.2.0 macOS Intel DMG](https://github.com/sebedard-creator/slip-sound-pt/releases/tag/v1.2.0). Quit the previous app, then copy **Slip Sound PT.app** to Applications. The app is ad hoc signed, not notarized; macOS may require **Open Anyway**.
+1. Download the [1.2.0 macOS Intel DMG](https://github.com/sebedard-creator/slip-sound-pt/releases/download/v1.2.0/Slip-Sound-PT-1.2.0-macOS-Intel.dmg). Quit the previous app, then copy **Slip Sound PT.app** to Applications. The app is ad hoc signed, not notarized; macOS may require **Open Anyway**.
 2. Add a soundbank in **Browse Local Libraries** and complete its initial index. **File → Settings → Update Library** handles later changes; **File → Close Library** returns to the library manager.
 3. Open and save a Pro Tools session, stop transport, enable **Link Track and Edit Selection** and **Link Timeline and Edit Selection**, and select an audio track with a cursor or time selection.
 4. Select a sound or region in SS and use **Prepare & Spot**. Allow macOS Automation when prompted.
