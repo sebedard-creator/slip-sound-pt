@@ -61,6 +61,22 @@ test('refuses a personal preferences file in the actual application archive', as
   });
 });
 
+test('accepts the bundled CLAP license notice', async () => {
+  await imageFixture(async ({ mount, resources, stage }) => {
+    fs.writeFileSync(path.join(stage, 'resources', 'similarity-NOTICE.txt'), 'CLAP model and runtime license notices');
+    await asar.createPackage(stage, path.join(resources, 'app.asar'));
+    assert(inspectPayload(mount).archiveEntries > 0);
+  });
+});
+
+test('refuses arbitrary resources even when the CLAP notice is allowed', async () => {
+  await imageFixture(async ({ mount, resources, stage }) => {
+    fs.writeFileSync(path.join(stage, 'resources', 'private-notes.txt'), 'Not an application resource');
+    await asar.createPackage(stage, path.join(resources, 'app.asar'));
+    assert.throws(() => inspectPayload(mount), /Unexpected application resource/);
+  });
+});
+
 test('refuses stale branding in an otherwise clean application archive', async () => {
   await imageFixture(async ({ mount, resources, stage }) => {
     fs.writeFileSync(path.join(stage, 'package.json'), JSON.stringify({ version, productName: 'Slip Sound Beta' }));

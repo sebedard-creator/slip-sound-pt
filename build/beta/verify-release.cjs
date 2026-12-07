@@ -12,6 +12,7 @@ const { version: expected, productName } = require('../../package.json');
 const personalNames = new Set(['prefs.json', 'processing-presets.json', 'mcp-connection.json', '.env', '.npmrc']);
 const personalFolders = new Set(['profile', 'profiles', 'catalogs', 'cache', 'audio files', 'drag exports']);
 const personalExtensions = /\.(?:sqlite(?:-wal|-shm)?|db(?:-wal|-shm)?|wav|bwf|aiff?|flac|mp3|m4a|ogg|ptx|ptf|log|pem|key|p12|pfx)$/i;
+const applicationResources = new Set(['resources/icon.png', 'resources/similarity-NOTICE.txt']);
 
 function checkPersonalPath(name) {
   const parts = name.replaceAll('\\', '/').toLowerCase().split('/');
@@ -36,7 +37,7 @@ function inspectPayload(mount) {
     checkPersonalPath(name);
     if (asar.statFile(archive, name.split('/').join(path.sep)).files) continue;
     if (name.startsWith('out/')) assert(/\.(?:js|css|html|png|svg|woff2)$/.test(name), `Unexpected compiled asset: ${name}`);
-    if (name.startsWith('resources/')) assert.equal(name, 'resources/icon.png');
+    if (name.startsWith('resources/')) assert(applicationResources.has(name), `Unexpected application resource: ${name}`);
   }
   function scan(directory) {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
