@@ -11,65 +11,65 @@ A sound-effects library manager for audio post-production. Search large local so
 | Area | Feature | Behavior |
 | --- | --- | --- |
 | Local libraries | Large catalogs | SQLite indexing, virtualized rows and progressive loading; tested with a library of **600,000+ sound effects**. Multiple libraries and offline catalog browsing are supported. |
-| Local libraries | Library manager | Add, open and switch libraries. Removal requires confirmation; optional catalog/cache deletion leaves source audio intact. |
-| Local libraries | Incremental updates | Discover new files and refresh changed metadata without rebuilding everything. Stop/Resume preserves completed work across restarts, including discovery queues. |
+| Local libraries | <img src="docs/icons/library.svg" width="24" height="24" alt="" /> Library manager | Add, open and switch libraries. Removal requires confirmation; optional catalog/cache deletion leaves source audio intact. |
+| Local libraries | <img src="docs/icons/update.svg" width="24" height="24" alt="" /> Incremental updates | Discover new files and refresh changed metadata without rebuilding everything. Stop/Resume preserves completed work across restarts, including discovery queues. |
 | Local libraries | Clear totals | Settings separates indexed physical files, grouped sounds, unavailable entries and historical pass counts. A stereo split set is two files and one sound. |
 | Local libraries | Embedded metadata | Index Description, Category, Library and Source from supported BWF, iXML, UCS, Soundminer SMED and legacy ID3 metadata. Categories come from embedded fields. |
 | Local libraries | Split sources | Compatible stereo and 5.1 split WAV sets appear and operate as one sound. |
-| Search | Boolean queries | AND, OR, NOT, commas, grouped parentheses, quoted words/phrases and prefix matching with trailing `*`. Case and accents are ignored. |
+| Search | <img src="docs/icons/search.svg" width="24" height="24" alt="" /> Boolean queries | AND, OR, NOT, commas, grouped parentheses, quoted words/phrases and prefix matching with trailing `*`. Case and accents are ignored. |
 | Search | Search as you type | Automatic metadata search begins at four characters. Enter runs shorter queries. Metadata, filenames and folders are searchable. |
 | Search | Result columns | Channel, Description, Category, Library, Duration, Popularity, Source and Filename. Duration uses `mm:ss`. |
 | Search | Table controls | Sort indicators, manual column widths, double-click autofit, continuous scrolling and complete Home/End navigation. Select All includes unloaded matching results. |
 | Search | Channel filters | All, Mono, Stereo and Poly, with Poly covering three or more channels. |
-| Search | History | Recall the last 50 distinct metadata, audio-similarity and CLAP-text searches across restarts. History replay does not trigger automatic Spot. |
-| Search | Shuffle | Randomize the complete matching set independently of column sorting. Each new search reshuffles; subsequent pages retain that order. |
+| Search | <img src="docs/icons/history.svg" width="24" height="24" alt="" /> History | Recall the last 50 distinct metadata, audio-similarity and CLAP-text searches across restarts. History replay does not trigger automatic Spot. |
+| Search | <img src="docs/icons/shuffle.svg" width="24" height="24" alt="" /> Shuffle | Randomize the complete matching set independently of column sorting. Each new search reshuffles; subsequent pages retain that order. |
 | Macros | Saved searches | Named metadata queries with ten preset colors, persistent ordering and drag-and-drop or contextual reordering. |
 | Macros | Keyboard assignments | Ten unique shortcuts, **⌘1–⌘0**, shown on the macro buttons. Right-click a macro to edit or add another; deletion requires confirmation. |
-| Macros | Automatic Spot | Optionally send the most popular matching result immediately. Save source In/Out bounds in `mm:ss:ms`; copy a waveform selection and paste both bounds into a macro. |
+| Macros | <img src="docs/icons/auto-spot.svg" width="24" height="24" alt="" /> Automatic Spot | Optionally send the most popular matching result immediately. Save source In/Out bounds in `mm:ss:ms`; copy a waveform selection and paste both bounds into a macro. |
 | Macros | Clip Gain | Save −144 to +36 dB per macro. Gain is rendered into automatic and subsequent manual sends; a new manual search resets it. Smart Transfer distinguishes different gains. |
 | Usage | Popularity | Each confirmed Pro Tools Spot adds one to the sound's persistent counter. |
 | Usage | Session marks | Auditioned rows dim; spotted rows use bold text. These visual marks reset when SS restarts. |
 | Audition | Multichannel waveforms | Up to eight individual channel lanes, normalized overviews, a resizable dock, horizontal zoom and vertical display gain. Display gain does not change audio. |
 | Audition | Long-file preview | Windowed decoding avoids loading an entire long recording for audition. Initial digital silence is skipped automatically. |
-| Audition | AutoPlay | Audition while browsing or clicking a waveform. Drawing a region pauses at its start; releasing the selection does not restart playback. |
-| Audition | Loop Playback | Repeat the selected region or whole sound during listening. AutoPlay, Loop and Spectral restore their previous ON/OFF states. |
-| Audition | Listening volume | 0–200%, independent of delivered audio. Option-click resets to 100%. |
-| Audition | Ear Protection | Frequency-sensitive attenuation and peak control improve listening consistency without boosting quiet recordings. Listening only; this is not a calibrated acoustic safety limit. |
-| Audition | Varispeed | −99% to +200% (0.01× to 3× normal speed), audible live and rendered into delivered media. Option-click or a new search resets it to 0%. |
-| Audition | Spectral | A global time/frequency spectrogram overlays the waveforms, from 40 Hz to 16 kHz. Bass is red, treble blue; dominant bands receive stronger emphasis. Analysis is on demand with a 100 MiB cache. |
-| Audition | Waveform preparation | Prepare compact persistent overviews in Settings. Progress, errors and Stop/Resume survive restarts; unchanged overviews are reused. Playback and Spot take priority. |
+| Audition | <img src="docs/icons/autoplay.svg" width="24" height="24" alt="" /> AutoPlay | Audition while browsing or clicking a waveform. Drawing a region pauses at its start; releasing the selection does not restart playback. |
+| Audition | <img src="docs/icons/loop.svg" width="24" height="24" alt="" /> Loop Playback | Repeat the selected region or whole sound during listening. AutoPlay, Loop and Spectral restore their previous ON/OFF states. |
+| Audition | <img src="docs/icons/volume.svg" width="24" height="24" alt="" /> Listening volume | 0–200%, independent of delivered audio. Option-click resets to 100%. |
+| Audition | <img src="docs/icons/ear-protection.svg" width="24" height="24" alt="" /> Ear Protection | Frequency-sensitive attenuation and peak control improve listening consistency without boosting quiet recordings. Listening only; this is not a calibrated acoustic safety limit. |
+| Audition | <img src="docs/icons/varispeed.svg" width="24" height="24" alt="" /> Varispeed | −99% to +200% (0.01× to 3× normal speed), audible live and rendered into delivered media. Option-click or a new search resets it to 0%. |
+| Audition | <img src="docs/icons/spectral.svg" width="24" height="24" alt="" /> Spectral | A global time/frequency spectrogram overlays the waveforms, from 40 Hz to 16 kHz. Bass is red, treble blue; dominant bands receive stronger emphasis. Analysis is on demand with a 100 MiB cache. |
+| Audition | <img src="docs/icons/waveforms.svg" width="24" height="24" alt="" /> Waveform preparation | Prepare compact persistent overviews in Settings. Progress, errors and Stop/Resume survive restarts; unchanged overviews are reused. Playback and Spot take priority. |
 | Pro Tools | Prepare & Spot | Send the selected sound or region to the selected track and edit position with **⌘B**. Media matches the session's sample rate/bit depth and goes into its **Audio Files** folder. |
-| Pro Tools | Export as Region | **ON, default:** retain the full processed sound and spot the selection as a region with editable handles. **OFF:** render only the SS selection as a separate WAV. Without a selection, both send the full sound. |
+| Pro Tools | <img src="docs/icons/export-region.svg" width="24" height="24" alt="" /> Export as Region | **ON, default:** retain the full processed sound and spot the selection as a region with editable handles. **OFF:** render only the SS selection as a separate WAV. Without a selection, both send the full sound. |
 | Pro Tools | Selection fill | A Pro Tools time selection limits the placed region. A short source ends naturally, without repeating or padding to fill the remainder. |
 | Pro Tools | Multiple-sound Spot | Place selected Local results consecutively on the same track in result order, including Shuffle. A Pro Tools time selection does not trim this sequence. |
 | Pro Tools | Channel-aware delivery | Use interleaved media for matching multichannel tracks. On a mono track, stack stereo `.L/.R` or numbered poly channels at the same position. |
-| Pro Tools | Sum to Mono | Average every channel with `1/N` attenuation, for listening and delivered audio. |
+| Pro Tools | <img src="docs/icons/mono.svg" width="24" height="24" alt="" /> Sum to Mono | Average every channel with `1/N` attenuation, for listening and delivered audio. |
 | Pro Tools | 5.0 to 5.1 | Insert a silent LFE when sending a recognized 5.0 source to a 5.1 track, preserving the five source channels. |
 | Pro Tools | Sync Points | Save a point at the library playhead with **⌘,**; clear points from the context menu. Later sends align that point to the Pro Tools cursor. A Pro Tools time selection takes precedence; points persist across restarts. |
 | Pro Tools | Verified Smart Transfer | Reuse session media only after content/processing verification. Stable base UIDs cover interleaved and split representations; a hidden `.slip-sound` folder stores transfer records. |
 | Pro Tools | Delivery filenames | `Description_Category_Library_Source`, limited to 150 characters including UID, suffixes and extension. Truncation prioritizes Source, Description, Library, then Category. |
 | Pro Tools | Progress and cancellation | See preparation and placement progress. Cancel before handoff; completed clips remain placed. Session/track/cursor changes stop an unfinished sequence. The current session folder/name is visible in the toolbar. |
 | Similarity | Audio signatures | Optional **34 MB CLAP audio model**. Analyze one excerpt up to ten seconds, or beginning/middle/end excerpts for longer files, using the strongest channel. Short events outside those excerpts can be missed. |
-| Similarity | CLAP Audio Signature | Find related sounds from an analyzed reference. The original stays first, followed by up to 100 neighbors. Sort columns independently or restore similarity order. |
-| Similarity | CLAP Text Search | Describe a sound in English and press Enter. The optional **129 MB text model** searches existing audio signatures independently of metadata, without another library scan. |
+| Similarity | <img src="docs/icons/similarity.svg" width="24" height="24" alt="" /> CLAP Audio Signature | Find related sounds from an analyzed reference. The original stays first, followed by up to 100 neighbors. Sort columns independently or restore similarity order. |
+| Similarity | <img src="docs/icons/clap-text.svg" width="24" height="24" alt="" /> CLAP Text Search | Describe a sound in English and press Enter. The optional **129 MB text model** searches existing audio signatures independently of metadata, without another library scan. |
 | Similarity | Progressive text results | Rank all eligible analyzed sounds, then load pages of 100. Sorting, Home/End, Select All and multi-Spot cover the complete result set without rerunning the model per page. |
 | Similarity | Scores | The selected result shows its cosine resemblance/relevance percentage. Scores are not probabilities or proof of identical media. |
 | Similarity | Resumable analysis | Explicit full-library scans, saved checkpoints, error counts and live totals. Pause/Resume retains completed work after restart. Prepared search indexes are reused between launches. |
 | Similarity | Local processing | Audio analysis and CLAP text queries run locally after model download. Audio and descriptions are not uploaded. Native analysis stops safely on quit or library changes. |
-| Metadata | Single-sound editing | **⌘I** or **Edit Metadata** opens Description, Category, Library and Source for WAV/BWF, including split sets. Save writes source metadata and refreshes the catalog. |
+| Metadata | <img src="docs/icons/metadata.svg" width="24" height="24" alt="" /> Single-sound editing | **⌘I** or **Edit Metadata** opens Description, Category, Library and Source for WAV/BWF, including split sets. Save writes source metadata and refreshes the catalog. |
 | Metadata | Batch editing | Set, Append/Prepend, field Copy, fixed-width numbering and character removal. Review a paged Before/After draft with Undo and Reset before Save. Stop preserves completed saves. |
 | Metadata | Filename changes | Rename original WAV/BWF files while preserving extensions, split suffixes, catalog IDs and Popularity. Invalid names and collisions block Save. |
-| Duplicates | Exact audio matching | Compare every decoded sample at the original sample rate and channel order, independently of metadata or lossless encoding/container differences. Split sets count as one sound. This does not use CLAP. |
+| Duplicates | <img src="docs/icons/duplicates.svg" width="24" height="24" alt="" /> Exact audio matching | Compare every decoded sample at the original sample rate and channel order, independently of metadata or lossless encoding/container differences. Split sets count as one sound. This does not use CLAP. |
 | Duplicates | Review and Trash | Review metadata side by side; nothing is preselected. At least one complete copy must remain. Native confirmation and fresh audio verification precede macOS Trash; there is no permanent-delete fallback. |
 | Duplicates | Resume and reconciliation | Cache completed comparisons and resume scans after restart. Reconcile catalog, waveform and similarity records after moves; interrupted cleanup is recoverable. A partial split move is reported for repair. |
-| Online libraries | Free sound libraries | Search free sound effects on the Internet through **Openverse, Wikimedia Commons, Archive.org, NASA and GBIF**, without configuring API credentials. Each sound's license applies. |
+| Online libraries | <img src="docs/icons/online.svg" width="24" height="24" alt="" /> Free sound libraries | Search free sound effects on the Internet through **Openverse, Wikimedia Commons, Archive.org, NASA and GBIF**, without configuring API credentials. Each sound's license applies. |
 | Online libraries | Freesound | Access the free **Freesound** online sound library with a personal API key for search/HQ previews. Optional OAuth enables originals; credentials use local OS secure storage. Load up to 100 results per request and request further pages. Settings links to credential creation. |
 | Online libraries | Library selection | Choose which free online sound library to search. The choice is remembered across restarts. **Search All Sources**, off by default, searches all available online libraries together; additional result pages can be loaded. |
 | Online libraries | Preview and Spot | Download an online result into the shared waveform dock, then use regions, varispeed, mono summing and Prepare & Spot. A Local library is not required. Downloads support cancellation. |
 | Online libraries | Attribution and caching | Show creator, source page, license and preview/original status; retain credits in transfer records. A 1 GiB cache has a 256 MiB per-file limit. Preview conversion does not restore original quality. |
 | Interface | Compact workspace | Charcoal/OLED styling, maximized startup in Local, compact toolbar, adjustable preview dock and delayed hover help. |
-| Interface | Settings feedback | Resumable update/analysis controls, explicit progress and errors, plus animated settings loading with elapsed time, read stages and Retry. |
-| Interface | Quick Help and About | In-app controls/shortcuts guide, version, contact, licenses and project credits. **External Integrations → MCP Server** is present but temporarily disabled. |
+| Interface | <img src="docs/icons/settings.svg" width="24" height="24" alt="" /> Settings feedback | Resumable update/analysis controls, explicit progress and errors, plus animated settings loading with elapsed time, read stages and Retry. |
+| Interface | <img src="docs/icons/help.svg" width="24" height="24" alt="" /> Quick Help and About | In-app controls/shortcuts guide, version, contact, licenses and project credits. **External Integrations → MCP Server** is present but temporarily disabled. |
 
 Example metadata query:
 
@@ -81,33 +81,35 @@ Commas mean OR; spaces mean AND. Bare words and trailing `*` match prefixes. Quo
 
 ## Screenshots
 
-<details>
-<summary>Audio similarity search</summary>
+Click a screenshot to view it at full size.
 
-![Audio-reference similarity results with percentage, waveform and Spectral](docs/images/slip-sound-pt-similarity.png)
+<table>
+  <tr><th align="left">Audio similarity search</th></tr>
+  <tr><td align="center">
+    <a href="docs/images/slip-sound-pt-similarity.png"><img src="docs/images/slip-sound-pt-similarity.png" alt="Audio-reference similarity results with percentage, waveform and Spectral" width="900" /></a>
+  </td></tr>
+</table>
 
-</details>
+<table>
+  <tr><th align="left">Search macro editor</th></tr>
+  <tr><td align="center">
+    <a href="docs/images/slip-sound-pt-macro.png"><img src="docs/images/slip-sound-pt-macro.png" alt="Macro editor with shortcut, query, Clip Gain, color and automatic Spot region" width="420" /></a>
+  </td></tr>
+</table>
 
-<details>
-<summary>Search macro editor</summary>
+<table>
+  <tr><th align="left">Batch metadata editing</th></tr>
+  <tr><td align="center">
+    <a href="docs/images/slip-sound-pt-batch-edit.png"><img src="docs/images/slip-sound-pt-batch-edit.png" alt="Batch metadata operations with a Before and After preview" width="860" /></a>
+  </td></tr>
+</table>
 
-![Macro editor with shortcut, query, Clip Gain, color and automatic Spot region](docs/images/slip-sound-pt-macro.png)
-
-</details>
-
-<details>
-<summary>Batch metadata editing</summary>
-
-![Batch metadata operations with a Before and After preview](docs/images/slip-sound-pt-batch-edit.png)
-
-</details>
-
-<details>
-<summary>Settings page with the Similarity Engine tab open</summary>
-
-![Settings page with the Similarity Engine tab open](docs/images/slip-sound-pt-settings.png)
-
-</details>
+<table>
+  <tr><th align="left">Settings page with the Similarity Engine tab open</th></tr>
+  <tr><td align="center">
+    <a href="docs/images/slip-sound-pt-settings.png"><img src="docs/images/slip-sound-pt-settings.png" alt="Settings page with the Similarity Engine tab open" width="720" /></a>
+  </td></tr>
+</table>
 
 ## Install and use
 

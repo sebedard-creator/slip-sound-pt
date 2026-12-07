@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-label="Update Library">
+  <!-- App control artwork; Lucide/Feather notices are retained in LICENSE. -->
+  <title>Update Library</title>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="5" fill="#242424" stroke="#505050"/>
+  <g transform="translate(4 4)" fill="none" stroke="#EDEDED" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g>
+</svg>

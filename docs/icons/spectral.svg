@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-label="Spectral">
+  <!-- App control artwork; Lucide/Feather notices are retained in LICENSE. -->
+  <title>Spectral</title>
+  <defs><linearGradient id="spectral" gradientUnits="userSpaceOnUse" x1="2" y1="0" x2="22" y2="0"><stop offset="0%" stop-color="#EF635C"/><stop offset="20%" stop-color="#EFA653"/><stop offset="40%" stop-color="#E3CC66"/><stop offset="60%" stop-color="#8BC780"/><stop offset="80%" stop-color="#55B8C5"/><stop offset="100%" stop-color="#6482D8"/></linearGradient></defs>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="5" fill="#242424" stroke="#505050"/>
+  <g transform="translate(4 4)" fill="none" stroke="url(#spectral)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></g>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-label="Ear Protection">
+  <!-- App control artwork; Lucide/Feather notices are retained in LICENSE. -->
+  <title>Ear Protection</title>
+  <defs><linearGradient id="ear" gradientUnits="userSpaceOnUse" x1="12" y1="2" x2="12" y2="22"><stop offset="0%" stop-color="#D96B58"/><stop offset="50%" stop-color="#E9A04D"/><stop offset="100%" stop-color="#E1CD75"/></linearGradient></defs>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="5" fill="#242424" stroke="#505050"/>
+  <g transform="translate(4 4)" fill="none" stroke="url(#ear)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"/><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"/></g>
+</svg>

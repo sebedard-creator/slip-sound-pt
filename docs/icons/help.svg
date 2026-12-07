@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-label="Quick Help">
+  <!-- App control artwork; Lucide/Feather notices are retained in LICENSE. -->
+  <title>Quick Help</title>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="5" fill="#242424" stroke="#505050"/>
+  <g transform="translate(4 4)" fill="none" stroke="#EDEDED" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" />
+      <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+      <path d="M12 17h.01" /></g>
+</svg>

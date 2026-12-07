@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-label="Loop Playback">
+  <!-- App control artwork; Lucide/Feather notices are retained in LICENSE. -->
+  <title>Loop Playback</title>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="5" fill="#242424" stroke="#505050"/>
+  <g transform="translate(4 4)" fill="none" stroke="#7D9CDA" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16c5 0 7-8 12-8a4 4 0 0 1 0 8c-5 0-7-8-12-8a4 4 0 1 0 0 8"/></g>
+</svg>

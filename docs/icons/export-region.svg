@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-label="Export as Region">
+  <!-- App control artwork; Lucide/Feather notices are retained in LICENSE. -->
+  <title>Export as Region</title>
+  <defs><clipPath id="region"><rect x="6" y="0" width="12" height="24"/></clipPath></defs>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="5" fill="#242424" stroke="#505050"/>
+  <g transform="translate(4 4)" fill="none" stroke="#EEE5FB" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><g stroke="#777777" stroke-width="1.6" transform="translate(0 3.6) scale(1 .7)"><path d="M2 13a2 2 0 0 0 2-2V7a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0V4a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0v-4a2 2 0 0 1 2-2"/></g><rect x="5" y="3" width="14" height="18" rx="1.5" stroke="#C4A0EF" stroke-width="1.5" fill="#C4A0EF" fill-opacity="0.4"/><g clip-path="url(#region)"><g stroke="#EEE5FB" stroke-width="1.6" transform="translate(0 3.6) scale(1 .7)"><path d="M2 13a2 2 0 0 0 2-2V7a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0V4a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0v-4a2 2 0 0 1 2-2"/></g></g></g>
+</svg>
