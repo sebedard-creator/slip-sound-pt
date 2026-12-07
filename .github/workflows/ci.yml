@@ -30,10 +30,16 @@ jobs:
           node-version: 22
           cache: npm
 
-      # No native runtime modules (node:sqlite is built in), so the
-      # electron-builder install-app-deps postinstall has nothing to do.
+      # Keep the application's electron-builder postinstall disabled. Provision
+      # the native dependencies used by tests explicitly, as the macOS build does.
       - name: Install dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install and verify native test dependencies
+        run: |
+          npm rebuild sharp --no-audit --no-fund
+          node node_modules/electron/install.js
+          node -e "const fs = require('node:fs'); require('sharp'); const electron = require('electron'); fs.statSync(electron); console.log('Sharp and Electron binaries ready')"
 
       # The processing integration tests run the real ffmpeg, and --ignore-scripts
       # skips ffmpeg-static's binary download. Same restore-then-install as the build.
