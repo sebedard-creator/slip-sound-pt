@@ -1,0 +1,52 @@
+Slip Sound PT - Similarity Engine
+
+Audio representation:
+LAION CLAP, Wu et al., ICASSP 2023.
+https://arxiv.org/abs/2211.06687
+Base model: https://huggingface.co/laion/clap-htsat-unfused
+The base model card identifies the Apache License 2.0.
+
+ONNX conversion and quantization:
+https://huggingface.co/Xenova/clap-htsat-unfused
+Pinned revision: c28f2883575e590e04d3146ff0713c2448d691ba
+The audio encoder and preprocessing configuration are downloaded after
+the user chooses Download local model in Settings. Optional CLAP Text Search
+uses the matching text encoder, tokenizer.json and tokenizer_config.json from
+the same pinned revision, downloaded separately with Download text model.
+The additional text assets total 128,713,429 bytes (about 129 MB).
+The installer contains no model weights,
+personal audio, credentials, or analyzed-library signatures.
+
+The model files are checked against SHA-256 values before use. Similarity
+signatures are used for discovery only, never as media-identity verification
+for Pro Tools Smart Transfer.
+
+Full-library scanning uses bounded keyset pages and a durable per-library cursor.
+Manual Pause and application restart retain completed analysis. Settings
+can close without interrupting work. Foreground audio/Pro Tools temporarily suspend
+scanning; processing resumes automatically after that priority operation completes.
+Local Find Similar is a reversible fingerprint toggle, with a fixed selected
+reference and descending similarity order. Normal search context is retained.
+Queries warm an in-memory signature matrix and calculate exact cosine scores
+through the existing ONNX CPU runtime using a fixed MatMul arithmetic graph.
+This graph is not another learned model or downloaded asset. Foreground queries
+interrupt/resume background scanning unless the user explicitly stops it.
+
+The optional sound-bubble toggle performs natural-language text-to-audio search.
+Descriptions are tokenized locally, projected into the same 512-dimensional
+space and compared against existing audio signatures, independently of catalog
+text metadata. No rescan is required. Audio and text queries are not uploaded.
+Single queries use the reference sound-caption template and no padding: this
+text export accepts input_ids only, without an attention-mask input. Token
+length remains bounded; previously saved audio signatures remain compatible.
+English descriptions are recommended; scores are semantic relevance, not
+probabilities or guarantees of exact details/negations. Closing a library drains
+native inference and exits its local process cooperatively, including the text encoder.
+
+Runtime code includes Transformers.js (Apache-2.0), ONNX Runtime (MIT), and
+Sharp (Apache-2.0, with libvips dependencies). Their license and notice files
+are retained with the installed dependencies. The native CPU runtime is
+pinned for macOS Monterey Intel compatibility; inference runs in a dedicated
+local Node process with two intra-operation threads and one inter-operation
+thread. Recreating the engine uses a fresh process to avoid re-registering the
+legacy native addon in a reused Electron process. IPC does not use a network port.

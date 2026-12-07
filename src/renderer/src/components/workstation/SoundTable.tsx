@@ -1,16 +1,17 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
 import type { SoundRow, SortColumn, SortDir } from '../../../../preload/index'
-import { IconButton } from '../ui/IconButton'
-import { XIcon, FileAudioIcon, RefreshCwIcon, SearchIcon } from '../icons'
+import { mediaDescription } from '../../../../shared/catalog'
+import { FileAudioIcon, RefreshCwIcon, SearchIcon } from '../icons'
 
 export interface SoundTableProps {
+  idPrefix?: string
   results: SoundRow[]
   resultOffset: number
   spottedPaths: ReadonlySet<string>
+  listenedPaths: ReadonlySet<string>
   sourceOnline: boolean
   selected: number
   multiSelected: Map<string, SoundRow>
-  multiSelectTotalSize: number
   sortBy?: SortColumn
   sortDir: SortDir
   loadingMore: boolean
@@ -24,9 +25,7 @@ export interface SoundTableProps {
   onRowDblClick: (index: number, e: MouseEvent) => void
   onRowContextMenu: (index: number, e: MouseEvent) => void
   emptyMessage?: string
-  onClearMultiSelection: () => void
   formatDuration: (s?: number | null) => string
-  formatSize: (bytes?: number | null) => string
 }
 
 export const SOUND_TABLE_COLUMNS = [
@@ -77,6 +76,7 @@ function loadColumnWidths(): number[] | null {
 }
 
 export function SoundTable(props: SoundTableProps) {
+  const elementId = (name: string): string => props.idPrefix ? `${props.idPrefix}-${name}` : name
   const [columnWidths, setColumnWidths] = createSignal<number[] | null>(loadColumnWidths())
   const [renderedWidths, setRenderedWidths] = createSignal<number[]>([])
   const [frameWidth, setFrameWidth] = createSignal(116)
@@ -258,7 +258,7 @@ export function SoundTable(props: SoundTableProps) {
             column === 'channels'
               ? String(row.channels || '-')
               : column === 'description'
-                ? row.metadata?.bwf?.description || '-'
+                ? mediaDescription(row.metadata) || '-'
                 : column === 'category'
                   ? row.category && row.category !== 'Uncategorized'
                     ? row.category + (row.subcategory ? ' / ' + row.subcategory : '')
@@ -332,37 +332,12 @@ export function SoundTable(props: SoundTableProps) {
 
   return (
     <div
-      id="sound-table-container"
+      id={elementId('sound-table-container')}
       class="flex-1 flex flex-col min-w-0 bg-[var(--bg-main)] overflow-hidden relative"
       style={{ '--sound-table-columns': grid() }}
     >
-      {/* Multi-Select Floating Notification */}
-      <Show when={props.multiSelected.size > 0}>
-        <div
-          id="sound-table-multiselect-bar"
-          class="flex items-center justify-between px-3 py-1.5 bg-[var(--bg-surface-active)] text-white text-md font-medium border-b border-[var(--bg-surface-active)] shadow-xs select-none shrink-0"
-        >
-          <div class="flex items-center gap-2">
-            <span>
-              {props.multiSelected.size} sounds selected (
-              {props.formatSize(props.multiSelectTotalSize)})
-            </span>
-          </div>
-          <div class="flex items-center gap-2">
-            <IconButton
-              id="multiselect-btn-close"
-              size="xs"
-              tooltip="Clear selection"
-              onClick={props.onClearMultiSelection}
-            >
-              <XIcon size={12} />
-            </IconButton>
-          </div>
-        </div>
-      </Show>
-
       <div
-        id="sound-table-header-scroll"
+        id={elementId('sound-table-header-scroll')}
         ref={headerScroll}
         class="shrink-0 overflow-x-hidden overflow-y-scroll bg-[var(--bg-panel-header)]"
         onScroll={(event) => {
@@ -372,7 +347,7 @@ export function SoundTable(props: SoundTableProps) {
       >
         {/* Sound Results Table Header */}
         <div
-          id="sound-table-header"
+          id={elementId('sound-table-header')}
           ref={header}
           class="grid grid-cols-[var(--sound-table-columns)] gap-3 px-4 h-8 min-h-[32px] items-center bg-[var(--bg-panel-header)] border-b border-[var(--border-color)] text-md font-semibold tracking-wider text-[var(--text-muted)] select-none w-full"
           style={{ 'min-width': tableWidth() }}
@@ -386,7 +361,7 @@ export function SoundTable(props: SoundTableProps) {
                 }}
               >
                 <button
-                  id={`th-${column.id}`}
+                  id={elementId(`th-${column.id}`)}
                   type="button"
                   class="relative flex items-center cursor-pointer w-full h-full transition-colors group select-none text-left"
                   aria-label={column.label}
@@ -435,12 +410,12 @@ export function SoundTable(props: SoundTableProps) {
                   </Show>
                 </button>
                 <div
-                  id={`resize-${column.id}`}
+                  id={elementId(`resize-${column.id}`)}
                   role="separator"
                   tabIndex={0}
                   aria-orientation="vertical"
                   aria-label={`Resize ${column.label} column`}
-                  aria-controls="sound-table-body"
+                  aria-controls={elementId('sound-table-body')}
                   aria-valuemin={minimumWidth(column.id)}
                   aria-valuemax={MAX_COLUMN_WIDTH}
                   aria-valuenow={Math.round(
@@ -472,7 +447,7 @@ export function SoundTable(props: SoundTableProps) {
 
       {/* Sound Results Rows with Infinite Scroll */}
       <div
-        id="sound-table-body"
+        id={elementId('sound-table-body')}
         ref={(element) => {
           body = element
           props.listContainerRef?.(element)
@@ -494,7 +469,7 @@ export function SoundTable(props: SoundTableProps) {
             each={visibleRows()}
             fallback={
               <div
-                id="sound-table-empty-state"
+                id={elementId('sound-table-empty-state')}
                 class="flex flex-col items-center justify-center p-12 text-[var(--text-muted)] gap-2"
               >
                 <SearchIcon size={24} class="opacity-30" />
@@ -506,7 +481,7 @@ export function SoundTable(props: SoundTableProps) {
           >
             {(row, i) => (
               <div
-                id={`sound-row-${rowIndex(i())}`}
+                id={elementId(`sound-row-${rowIndex(i())}`)}
                 class="grid grid-cols-[var(--sound-table-columns)] gap-3 px-4 items-center border-b border-transparent cursor-pointer text-[var(--text-main)] transition-colors group hover:bg-[var(--bg-surface-hover)]"
                 style={{ height: `${SOUND_ROW_HEIGHT}px`, 'min-height': `${SOUND_ROW_HEIGHT}px` }}
                 classList={{
@@ -519,12 +494,14 @@ export function SoundTable(props: SoundTableProps) {
                 }}
                 data-idx={rowIndex(i())}
                 data-spotted={props.spottedPaths.has(row.path) ? 'true' : undefined}
+                data-listened={props.listenedPaths.has(row.path) ? 'true' : undefined}
                 draggable={false}
                 onClick={(e) => props.onRowClick(rowIndex(i()), e)}
                 onDblClick={(e) => props.onRowDblClick(rowIndex(i()), e)}
                 onDragStart={(e) => e.preventDefault()}
                 onContextMenu={(e) => props.onRowContextMenu(rowIndex(i()), e)}
-                title={row.path + (props.spottedPaths.has(row.path) ? '\nSpotted in Pro Tools during this app session' : '')}
+                title={row.path + (props.spottedPaths.has(row.path) ? '\nSpotted in Pro Tools during this app session' : '') +
+                  (props.listenedPaths.has(row.path) ? '\nAuditioned during this app session' : '')}
               >
                 <div
                   class="text-center text-[var(--text-main)] tabular-nums truncate group-hover:text-[var(--text-main)]"
@@ -536,9 +513,9 @@ export function SoundTable(props: SoundTableProps) {
 
                 <div
                   class="truncate text-[var(--text-main)] group-hover:text-[var(--text-main)]"
-                  title={row.metadata?.bwf?.description || undefined}
+                  title={mediaDescription(row.metadata) || undefined}
                 >
-                  {row.metadata?.bwf?.description || '-'}
+                  {mediaDescription(row.metadata) || '-'}
                 </div>
 
                 <div class="truncate text-[var(--text-main)]">
@@ -581,7 +558,7 @@ export function SoundTable(props: SoundTableProps) {
                   {row.metadata?.source || '-'}
                 </div>
 
-                <div class="flex items-center gap-2 truncate">
+                <div class="flex items-center gap-2 truncate text-[var(--text-main)]">
                   <FileAudioIcon size={14} class="shrink-0 text-[var(--accent-color)]" />
                   <span class="truncate font-medium text-[var(--text-main)]">{row.filename}</span>
                   <Show when={row.missing}>
@@ -602,18 +579,18 @@ export function SoundTable(props: SoundTableProps) {
           {/* Infinite Scroll Footer */}
           <Show when={props.results.length > 0}>
             <div
-              id="sound-table-footer"
+              id={elementId('sound-table-footer')}
               class="py-3 px-4 flex items-center justify-center text-md text-[var(--text-muted)] border-t border-[var(--border-color)]"
             >
               <Show when={props.loadingMore}>
-                <div id="sound-table-loading-more" class="flex items-center gap-2">
+                <div id={elementId('sound-table-loading-more')} class="flex items-center gap-2">
                   <RefreshCwIcon size={14} class="animate-spin text-[var(--accent-color)]" />
                   <span>Loading more sounds…</span>
                 </div>
               </Show>
               <Show when={!props.loadingMore && !props.hasMore && props.results.length > 50}>
                 <span
-                  id="sound-table-all-loaded"
+                  id={elementId('sound-table-all-loaded')}
                   class="font-mono text-md text-[var(--text-muted)]"
                 >
                   {props.resultOffset > 0
@@ -626,7 +603,7 @@ export function SoundTable(props: SoundTableProps) {
 
           <Show when={props.results.length > 0}>
             <div
-              id="sound-table-column-grid"
+              id={elementId('sound-table-column-grid')}
               aria-hidden="true"
               tabIndex={-1}
               class="pointer-events-none absolute inset-0"

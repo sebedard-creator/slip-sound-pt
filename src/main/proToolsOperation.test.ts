@@ -21,6 +21,16 @@ it('cannot abort a Pro Tools handoff or classify its failure as a safe cancellat
   expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'place', canCancel: false }))
 })
 
+it('reopens cancellation only after a confirmed handoff when preparing another sequence item', () => {
+  const operation = new ProToolsOperation('sequence', vi.fn())
+  expect(() => operation.prepareNext({ message: 'Placed', retryable: false })).toThrow()
+  operation.handoff()
+  expect(() => operation.prepareNext({ error: 'Unknown', retryable: false })).toThrow()
+  expect(operation.cancel()).toBe(false)
+  operation.prepareNext({ message: 'Placed', retryable: false })
+  expect(operation.cancel()).toBe(true)
+})
+
 it('throttles byte updates while always delivering phase transitions and completion', () => {
   const send = vi.fn()
   const operation = new ProToolsOperation('operation-3', send)

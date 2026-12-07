@@ -1,3 +1,4 @@
+import { validateSyncPoint, syncPointOutputOffset } from '../shared/syncPoint'
 import {
   audioGraph,
   audioInputs,
@@ -37,6 +38,7 @@ import { getFfmpegPath } from './export'
 import { mediaFilename } from '../shared/mediaNaming'
 import { readMediaNameFields } from './mediaNaming'
 import { monoFilters, validateSumToMono } from '../shared/mono'
+import { validateClipGainDb } from '../shared/clipGain'
 import {
   validateVarispeed,
   varispeedFilters,
@@ -182,8 +184,12 @@ export function validateProToolsTransfer(request: ProToolsTransferRequest): void
   if (request.preserveHandles !== undefined && typeof request.preserveHandles !== 'boolean') {
     throw new Error('Choose whether to preserve the source handles.')
   }
+  if (request.syncPoint !== undefined) validateSyncPoint(request.syncPoint)
   validateSumToMono(request.sumToMono)
   validateVarispeed(request.varispeed)
+  validateClipGainDb(request.clipGainDb)
+  if (request.padLfe !== undefined && typeof request.padLfe !== 'boolean')
+    throw new Error('Invalid 5.0 to 5.1 adaptation.')
   const { profile, region, spot } = request
   if (
     !profile ||
@@ -193,6 +199,8 @@ export function validateProToolsTransfer(request: ProToolsTransferRequest): void
   ) {
     throw new Error('Choose a supported Pro Tools session audio profile')
   }
+  if (request.padLfe && (request.sumToMono || profile.channels !== 'interleaved'))
+    throw new Error('5.0 to 5.1 adaptation requires an interleaved destination without Sum to Mono.')
   if (
     region !== null &&
     (!region ||
@@ -399,7 +407,7 @@ async function prepareTransfer(
         sourcePath,
         identityWork(work, 'Checking source identity…', 'source')
       )
-  const nameFields = await readMediaNameFields(sourcePath)
+  const nameFields = await readMediaNameFields(sourcePath, request.naming)
   work.signal?.throwIfAborted()
   const sourceGroup = await splitAudioSource(sourcePath)
   const input = [
@@ -457,6 +465,11 @@ async function prepareTransfer(
     throw new Error('Unsupported input channel count or rate')
   if (request.expectedChannels !== undefined && request.expectedChannels !== info.channels)
     throw new Error('The source channel layout changed. Reindex the library before sending it.')
+  const padLfe = request.padLfe === true && info.channels === 5
+  if (request.padLfe && info.channels !== 5 && info.channels !== 6)
+    throw new Error('5.0 to 5.1 adaptation requires a five-channel source.')
+  if (padLfe && (info.channels !== 5 || ![0x37, 0x607].includes(info.channelMask)))
+    throw new Error('5.0 to 5.1 requires an identified L/R/C/Ls/Rs source layout; the source layout is missing or different.')
   const startSample = Math.round((region?.start ?? 0) * info.sampleRate)
   const endSample = region ? Math.round(region.end * info.sampleRate) : null
   if (
@@ -471,18 +484,26 @@ async function prepareTransfer(
     filters.push(`atrim=start_sample=${startSample}:end_sample=${endSample}`)
   filters.push('asetpts=N/SR/TB')
   const mono = validateSumToMono(request.sumToMono)
-  const outputChannels = mono ? 1 : info.channels
+  const outputChannels = mono ? 1 : padLfe ? 6 : info.channels
   if (mono) filters.push(...monoFilters(info.channels))
+  if (padLfe) filters.push('pan=5.1|FL=c0|FR=c1|FC=c2|LFE=0*c0|BL=c3|BR=c4')
   const rate = validateVarispeed(request.varispeed)
+  const syncOffset = request.syncPoint ? syncPointOutputOffset(request.syncPoint, info.sampleRate, startSample,
+    endSample ?? sourceGroup?.frames ?? sourceFrames ?? Number.MAX_SAFE_INTEGER,
+    profile.sampleRate, rate, !!request.preserveHandles) : undefined
   filters.push(...varispeedFilters(rate, info.sampleRate, profile.sampleRate))
   if (rate === 1 && profile.sampleRate !== info.sampleRate)
     filters.push(`aresample=${profile.sampleRate}`)
+  const clipGainDb = validateClipGainDb(request.clipGainDb)
+  if (clipGainDb !== 0) filters.push(`volume=${clipGainDb}dB:precision=double`)
   const split = profile.channels === 'split-mono' && outputChannels > 1
   const copyAudio =
     !sourceGroup &&
     sourceFrames !== undefined &&
     !split &&
     !mono &&
+    !padLfe &&
+    clipGainDb === 0 &&
     rate === 1 &&
     (endSample === null || request.preserveHandles) &&
     originalWave?.sampleRate === profile.sampleRate &&
@@ -505,7 +526,10 @@ async function prepareTransfer(
         mono,
         playbackRate: varispeedSampleRate(rate, info.sampleRate),
         trim: endSample !== null && !request.preserveHandles ? [startSample, endSample] : null,
-        timeReference: spot?.timeReference ?? null
+        timeReference: spot?.timeReference ?? null,
+        // Omit unity gain to retain the exact UIDs of existing unprocessed media.
+        ...(clipGainDb === 0 ? {} : { clipGainDb }),
+        ...(padLfe ? { padLfe: true } : {})
       })
     )
     .digest('hex')
@@ -572,7 +596,8 @@ async function prepareTransfer(
         if (outputFrames !== undefined && outputFrames !== output.frames)
           throw new Error('Split channels have unequal lengths')
         const outputMask = output.mask || (channels < 3 ? (channels === 1 ? 4 : 3) : 0)
-        if (!mono && !split && info.channelMask && outputMask !== info.channelMask) {
+        const expectedMask = padLfe ? 63 : info.channelMask
+        if (!mono && !split && expectedMask && outputMask !== expectedMask) {
           throw new Error('The WAV encoder changed the source channel layout. Choose split mono.')
         }
         if (endSample !== null && !request.preserveHandles) {
@@ -654,15 +679,21 @@ async function prepareTransfer(
     }
     // Retain the trusted clean render, even when Pro Tools later appends or edits its own metadata.
     const renderedIdentities = files.map((file) => ({ bytes: file.bytes, sha256: file.sha256 }))
+    const visibleFrames = (clipRegion?.endFrame ?? outputFrames!) - (clipRegion?.startFrame ?? 0)
+    if (syncOffset !== undefined && syncOffset > visibleFrames)
+      throw new Error('The saved Sync Point exceeds the available prepared audio.')
     const published = await publishTransfer(
       stage,
       transfer,
       {
         varispeed: rate,
         sumToMono: mono,
+        ...(clipGainDb === 0 ? {} : { clipGainDb }),
+        ...(padLfe ? { padLfe: true } : {}),
         source: basename(sourcePath),
         preserveHandles: !!request.preserveHandles,
         renderMode: copyAudio ? 'copy' : 'convert',
+        ...(request.origin ? { origin: request.origin } : {}),
         mediaKey,
         renderedIdentities
       },
@@ -675,7 +706,7 @@ async function prepareTransfer(
       outputFrames: published.outputFrames
     })
     if (preparedMedia.size > 32) preparedMedia.delete(preparedMedia.keys().next().value!)
-    return published
+    return syncOffset === undefined ? published : { ...published, syncOffsetFrames: syncOffset }
   } catch (error) {
     await rm(stage, { recursive: true, force: true })
     if (

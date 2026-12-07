@@ -15,6 +15,10 @@ ELECTRON = MODULES / "electron" / "dist"
 HELPER = ROOT / "ptsl-local" / "spot.cjs"
 APP_NAME = json.loads((ROOT / "package.json").read_text())["productName"]
 BUNDLE_ID = "org.slipsound.beta"  # Stable identity retains existing macOS permissions.
+REQUIRED_COMPILED = (
+    "main/index.js", "main/catalogQuery.js", "main/similarityWorker.js",
+    "preload/index.js", "renderer/index.html",
+)
 
 
 def verify_monterey_binary(binary):
@@ -51,6 +55,8 @@ def copy_dependencies(stage, package):
         ignored = ["node_modules", ".git"]
         if name == "ffmpeg-static":
             ignored.extend(["ffmpeg", "ffmpeg.README", "ffmpeg.LICENSE"])
+        if name == "onnxruntime-node":
+            ignored.extend(["linux", "win32", "arm64"])
         shutil.copytree(source, stage / relative, ignore=shutil.ignore_patterns(*ignored))
         pending.extend((source, key, False) for key in metadata.get("dependencies", {}))
         pending.extend((source, key, True) for key in metadata.get("optionalDependencies", {}))
@@ -120,6 +126,9 @@ def update_app_identity(app, package):
 
 
 def pack_application(app, compiled):
+    missing = [name for name in REQUIRED_COMPILED if not (compiled / name).is_file()]
+    if missing:
+        raise RuntimeError("Missing compiled application files: " + ", ".join(missing))
     package = json.loads((ROOT / "package.json").read_text())
     app = update_app_identity(app, package)
     resources = app / "Contents" / "Resources"
@@ -131,8 +140,17 @@ def pack_application(app, compiled):
         package.update(name="slip-sound-beta")  # Keep the internal package identifier stable.
         (stage / "package.json").write_text(json.dumps(package))
         archive = resources / "app.asar.partial"
-        subprocess.run([str(MODULES / ".bin" / "asar"), "pack", str(stage), str(archive)],
+        subprocess.run([str(MODULES / ".bin" / "asar"), "pack", str(stage), str(archive),
+                        "--unpack", "**/*.{node,dylib,so,dll}"],
                        check=True)
+        unpacked = resources / "app.asar.partial.unpacked"
+        target = resources / "app.asar.unpacked"
+        if unpacked.is_dir():
+            if target.is_symlink() or not target.resolve().is_relative_to(resources.resolve()):
+                raise RuntimeError("Unexpected native runtime directory")
+            if target.exists():
+                shutil.rmtree(target)
+            unpacked.replace(target)
         archive.replace(resources / "app.asar")
         plist = app / "Contents" / "Info.plist"
         info = plistlib.loads(plist.read_bytes())
@@ -145,6 +163,9 @@ def finalize_app(app, ffmpeg):
     resources = app / "Contents" / "Resources"
     shutil.copy2(ROOT / "ptsl-local/media-identity.cjs", resources / "media-identity.cjs")
     verify_monterey_binary(ffmpeg)
+    for binary in (resources / "app.asar.unpacked").rglob("*"):
+        if binary.suffix in (".node", ".dylib"):
+            verify_monterey_binary(binary)
     verify_monterey_binary(app / "Contents" / "MacOS" / APP_NAME)
     verify_monterey_binary(app / "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework")
     libraries = subprocess.check_output(["otool", "-L", str(ffmpeg)], text=True).splitlines()[1:]

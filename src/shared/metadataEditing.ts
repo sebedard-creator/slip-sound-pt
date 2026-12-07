@@ -1,4 +1,4 @@
-import type { MediaMetadata } from './catalog'
+import { mediaDescription, type MediaMetadata } from './catalog'
 
 export const METADATA_FIELDS = ['description', 'category', 'library', 'source'] as const
 export type MetadataField = (typeof METADATA_FIELDS)[number]
@@ -19,12 +19,12 @@ export interface MetadataSaveRequest {
 }
 
 export function editableMetadata(
-  metadata: Pick<MediaMetadata, 'category' | 'subcategory' | 'library' | 'source'> & {
+  metadata: Pick<MediaMetadata, 'description' | 'category' | 'subcategory' | 'library' | 'source'> & {
     bwf?: Pick<NonNullable<MediaMetadata['bwf']>, 'description'>
   }
 ): EditableMetadata {
   return {
-    description: metadata.bwf?.description ?? '',
+    description: mediaDescription(metadata),
     category: [metadata.category, metadata.subcategory].filter(Boolean).join(' / '),
     library: metadata.library ?? '',
     source: metadata.source ?? ''

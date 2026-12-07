@@ -13,6 +13,7 @@ export interface SegmentedControlProps {
   onChange: (id: string) => void;
   size?: 'xs' | 'sm';
   class?: string;
+  disabled?: boolean;
 }
 
 export function SegmentedControl(props: SegmentedControlProps) {
@@ -32,9 +33,10 @@ export function SegmentedControl(props: SegmentedControlProps) {
             <button
               id={props.id ? `${props.id}-item-${item.id || 'all'}` : undefined}
               type="button"
+              disabled={props.disabled}
               aria-pressed={isActive()}
               onClick={() => props.onChange(item.id)}
-              class={`h-6 min-h-[24px] flex items-center gap-1.5 font-medium transition-all rounded-[2px] px-3 text-md cursor-pointer ${
+              class={`h-6 min-h-[24px] flex items-center gap-1.5 font-medium transition-all rounded-[2px] px-3 text-md cursor-pointer disabled:opacity-40 disabled:cursor-default ${
                 isActive()
                   ? 'bg-[var(--bg-surface-hover)] text-white font-semibold border border-[var(--border-color)] shadow-[0_1px_2px_rgba(0,0,0,0.25)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-white/5 border border-transparent'

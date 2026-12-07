@@ -6,6 +6,7 @@ import {
   type PreviewAudioInfo
 } from '../../shared/previewAudio'
 import { connectPreviewOutput } from './monoPreview'
+import earProtectionWorkletUrl from './earProtection.worklet?worker&url'
 import {
   fetchPreviewInfo,
   fetchPreviewOnset,
@@ -49,6 +50,13 @@ interface WindowSpec {
 export class PreviewPlayer {
   private context?: AudioContext
   private gain?: GainNode
+  private outputGate?: GainNode
+  private protectionNode?: AudioWorkletNode
+  private protectionModule?: Promise<void>
+  private protectionChannels = 0
+  private protectionEnabled = false
+  private protectionFailed = false
+  private disposed = false
   private url?: string
   private info?: PreviewAudioInfo
   private infoPromise?: Promise<PreviewAudioInfo>
@@ -72,7 +80,8 @@ export class PreviewPlayer {
   private offset = 0
   private startedAt = 0
   private rate = 1
-  private loop: { start: number; end: number } | null = null
+  private region: { start: number; end: number } | null = null
+  private repeating = false
   private level = 1
   private sumToMono = false
   paused = true
@@ -121,9 +130,12 @@ export class PreviewPlayer {
       (!this.paused && this.context
         ? Math.max(0, this.context.currentTime - this.startedAt) * this.clockRate
         : 0)
-    const loop = this.effectiveLoop()
-    if (loop && position >= loop.end)
-      position = loop.start + ((position - loop.start) % (loop.end - loop.start))
+    const loop = this.effectiveRange()
+    if (loop) {
+      if (this.repeating && !this.ended && position >= loop.end)
+        position = loop.start + ((position - loop.start) % (loop.end - loop.start))
+      else position = Math.min(position, loop.end)
+    }
     return this.actualDuration === undefined ? position : Math.min(position, this.actualDuration)
   }
 
@@ -151,28 +163,133 @@ export class PreviewPlayer {
       segment.disconnect()
       segment.disconnect = connectPreviewOutput(segment.node, this.gain!, enabled)
     }
+    if (this.context && this.info && (this.protectionEnabled || this.protectionNode)) {
+      this.muteProtectionOutput()
+      void this.ensureProtection().catch(() => { /* Failure already stops and reports playback. */ })
+    }
   }
 
-  setLoop(region: { start: number; end: number } | null): void {
+  async setEarProtection(enabled: boolean): Promise<void> {
+    this.protectionEnabled = enabled === true
+    this.protectionFailed = false
+    if (!this.protectionEnabled) {
+      if (this.context) {
+        this.protectionNode?.parameters.get('enabled')?.setValueAtTime(0, this.context.currentTime)
+        this.outputGate?.gain.setTargetAtTime(1, this.context.currentTime, .005)
+      }
+      return
+    }
+    if (this.context && this.info) {
+      if (!this.protectionNode) this.muteProtectionOutput()
+      await this.ensureProtection().catch(() => { /* Failure already stops and reports playback. */ })
+    }
+  }
+
+  private failProtection(error: unknown): void {
+    if (this.disposed || !this.protectionEnabled || this.protectionFailed) return
+    this.protectionFailed = true
+    this.muteProtectionOutput()
+    this.pause()
+    this.events.error(new Error('Ear Protection is unavailable. Playback stopped; turn it off to listen without it.', { cause: error }))
+  }
+
+  private retireProtectionNode(): void {
+    const node = this.protectionNode
+    if (!node) return
+    node.onprocessorerror = null
+    node.port.postMessage({ type: 'dispose' }); node.disconnect(); node.port.close()
+    this.protectionNode = undefined; this.protectionChannels = 0
+  }
+
+  private muteProtectionOutput(): void {
+    if (!this.outputGate || !this.context) return
+    const now = this.context.currentTime
+    this.outputGate.gain.cancelScheduledValues(now)
+    this.outputGate.gain.setValueAtTime(0, now)
+  }
+
+  private async ensureProtection(): Promise<void> {
+    const context = this.context
+    if (!context || !this.info || (!this.protectionEnabled && !this.protectionNode)) return
+    try {
+      if (!this.protectionModule) this.protectionModule = context.audioWorklet.addModule(earProtectionWorkletUrl)
+        .catch(error => { this.protectionModule = undefined; throw error })
+      await this.protectionModule
+      if (this.disposed || context !== this.context || !this.info) return
+      const channels = context.destination.channelCount
+      // Protect the actual monitoring mix. Otherwise a surround-to-stereo
+      // speaker downmix after the limiter could create a new, larger peak.
+      this.outputGate!.channelCount = channels
+      if (!this.protectionNode || channels !== this.protectionChannels) {
+        const node = new AudioWorkletNode(context, 'slip-sound-ear-protection', {
+          numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [channels],
+          channelCount: channels, channelCountMode: 'explicit', channelInterpretation: 'discrete',
+          processorOptions: { channels }, parameterData: { enabled: this.protectionEnabled ? 1 : 0 }
+        })
+        node.onprocessorerror = event => {
+          if (this.protectionNode !== node || this.disposed) return
+          this.muteProtectionOutput()
+          this.outputGate!.disconnect(); this.retireProtectionNode()
+          this.outputGate!.connect(context.destination)
+          if (this.protectionEnabled) this.failProtection(event)
+          else this.outputGate!.gain.setTargetAtTime(1, context.currentTime, .005)
+        }
+        this.muteProtectionOutput()
+        this.outputGate!.disconnect()
+        this.retireProtectionNode()
+        this.outputGate!.connect(node); node.connect(context.destination)
+        this.protectionNode = node; this.protectionChannels = channels
+      }
+      this.protectionNode.parameters.get('enabled')!.setValueAtTime(this.protectionEnabled ? 1 : 0, context.currentTime)
+      this.outputGate!.gain.setTargetAtTime(1, context.currentTime, .005)
+    } catch (error) {
+      if (this.disposed) return
+      if (!this.protectionEnabled) { this.outputGate!.gain.setTargetAtTime(1, context.currentTime, .005); return }
+      this.failProtection(error)
+      throw error
+    }
+  }
+
+  private resetProtection(): void {
+    this.protectionNode?.port.postMessage({ type: 'reset' })
+  }
+
+  private flushProtection(): void {
+    this.protectionNode?.port.postMessage({ type: 'flush' })
+  }
+
+  setPlaybackRange(region: { start: number; end: number } | null, repeating: boolean): void {
     const next =
       region &&
       Number.isFinite(region.start) &&
       Number.isFinite(region.end) &&
       region.start >= 0 &&
       region.end > region.start
-        ? region
+        ? { start: region.start, end: region.end }
         : null
-    if (next?.start === this.loop?.start && next?.end === this.loop?.end) return
+    const shouldRepeat = repeating === true && (region === null || !!next)
+    if (
+      next?.start === this.region?.start &&
+      next?.end === this.region?.end &&
+      shouldRepeat === this.repeating
+    )
+      return
     const position = this.currentTime
-    this.loop = next
+    this.region = next
+    this.repeating = shouldRepeat
     if (this.pendingPlay || !this.paused) this.restart(position)
     else this.offset = position
   }
 
-  private effectiveLoop(): { start: number; end: number } | null {
-    if (!this.loop) return null
-    const end = Math.min(this.loop.end, this.actualDuration ?? Infinity)
-    return end > this.loop.start ? { start: this.loop.start, end } : null
+  private effectiveRange(): { start: number; end: number } | null {
+    if (this.region) {
+      const end = Math.min(this.region.end, this.actualDuration ?? Infinity)
+      return end > this.region.start ? { start: this.region.start, end } : null
+    }
+    // Whole-file repeats use decoded EOF, never a potentially inaccurate duration hint.
+    return this.repeating && this.actualDuration !== undefined && this.actualDuration > 0
+      ? { start: 0, end: this.actualDuration }
+      : null
   }
 
   private getContext(): AudioContext {
@@ -180,13 +297,20 @@ export class PreviewPlayer {
       this.context = new AudioContext()
       this.gain = this.context.createGain()
       this.gain.gain.value = this.level
-      this.gain.connect(this.context.destination)
+      this.outputGate = this.context.createGain()
+      this.outputGate.channelCount = this.context.destination.channelCount
+      this.outputGate.channelCountMode = 'explicit'
+      this.outputGate.channelInterpretation = 'speakers'
+      this.outputGate.gain.value = this.protectionEnabled ? 0 : 1
+      this.gain.connect(this.outputGate)
+      this.outputGate.connect(this.context.destination)
     }
     return this.context
   }
 
   load(url?: string, duration?: number | null): void {
     this.pause()
+    this.resetProtection()
     this.version++
     this.url = url
     this.info = undefined
@@ -195,7 +319,8 @@ export class PreviewPlayer {
     this.durationHint = duration && Number.isFinite(duration) && duration > 0 ? duration : 0
     this.windows.clear()
     this.offset = 0
-    this.loop = null
+    this.region = null
+    this.repeating = false
     this.leadingPosition = undefined
     this.skipLeading = true
     this.ended = false
@@ -232,8 +357,8 @@ export class PreviewPlayer {
         Math.floor(MAX_PREVIEW_BYTES / (4 * this.info!.channels)) - 2 * padding
       )
     )
-    const loop = this.effectiveLoop()
-    const nativeLoop = !!loop && (loop.end - loop.start) * rate <= coreFrames
+    const loop = this.effectiveRange()
+    const nativeLoop = this.repeating && !!loop && (loop.end - loop.start) * rate <= coreFrames
     const coreStart = nativeLoop
       ? Math.round(loop!.start * rate)
       : Math.floor((position * rate + 1e-6) / coreFrames) * coreFrames
@@ -250,10 +375,21 @@ export class PreviewPlayer {
   }
 
   private async window(spec: WindowSpec, priority: boolean): Promise<PreviewWindow> {
-    const cached = this.windows.get(spec.key)
+    // A native repeat may reuse a larger decoded window that already contains its bounds.
+    const range = spec.nativeLoop ? this.effectiveRange() : null
+    const covering =
+      range &&
+      [...this.windows].find(
+        ([, value]) =>
+          value.buffer &&
+          range.start >= value.start &&
+          range.end <= value.end + 1 / this.context!.sampleRate
+      )
+    const key = this.windows.has(spec.key) ? spec.key : (covering?.[0] ?? spec.key)
+    const cached = this.windows.get(key)
     if (cached) {
-      this.windows.delete(spec.key)
-      this.windows.set(spec.key, cached)
+      this.windows.delete(key)
+      this.windows.set(key, cached)
       return cached
     }
     const existing = this.requests.get(spec.key)
@@ -292,6 +428,7 @@ export class PreviewPlayer {
     if (!this.url || !this.paused) return
     if (this.playingPromise?.generation === this.generation) return this.playingPromise.promise
     const generation = ++this.generation
+    this.protectionFailed = false
     this.pendingPlay = true
     this.events.buffering?.(true)
     const promise = (async () => {
@@ -301,7 +438,9 @@ export class PreviewPlayer {
         if (!this.pendingPlay || generation !== this.generation) return
         await this.metadata()
         if (!this.pendingPlay || generation !== this.generation) return
-        const loop = this.effectiveLoop()
+        await this.ensureProtection()
+        if (!this.pendingPlay || generation !== this.generation) return
+        const loop = this.effectiveRange()
         if (
           this.ended ||
           (this.actualDuration !== undefined && this.offset >= this.actualDuration)
@@ -310,7 +449,7 @@ export class PreviewPlayer {
           this.skipLeading = true
         }
         if (loop && (this.offset < loop.start || this.offset >= loop.end)) this.offset = loop.start
-        const skip = this.skipLeading && !loop && this.offset === 0
+        const skip = this.skipLeading && !this.region && this.offset === 0
         if (skip && this.leadingPosition === null) {
           this.finish()
           return
@@ -351,7 +490,13 @@ export class PreviewPlayer {
           }
           this.leadingPosition = position
           const next = this.spec(position)
-          if (next.key !== spec.key) {
+          const range = this.effectiveRange()
+          const covered =
+            this.repeating &&
+            range &&
+            range.start >= window.start &&
+            range.end <= window.end + 1 / context.sampleRate
+          if (next.key !== spec.key && !covered) {
             spec = next
             window = await this.window(spec, true)
             if (!this.pendingPlay || generation !== this.generation) return
@@ -387,7 +532,7 @@ export class PreviewPlayer {
 
   private append(window: PreviewWindow, spec: WindowSpec, from: number, when: number): void {
     const context = this.context!
-    const loop = this.effectiveLoop()
+    const loop = this.effectiveRange()
     const to = Math.min(
       spec.coreEnd,
       window.end,
@@ -399,7 +544,7 @@ export class PreviewPlayer {
     node.buffer = window.buffer
     node.playbackRate.value = this.clockRate
     const nativeLoop =
-      spec.nativeLoop &&
+      this.repeating &&
       !!loop &&
       loop.start >= window.start &&
       loop.end <= window.end + 1 / context.sampleRate
@@ -422,8 +567,12 @@ export class PreviewPlayer {
       this.removeSegment(segment, false)
       if (!this.pendingPlay) return
       if (!this.segments.length) {
-        const next = loop && to >= loop.end - 1e-8 ? loop.start : to
-        if (!loop && this.actualDuration !== undefined && next >= this.actualDuration - 1e-8)
+        const atEnd = !!loop && to >= loop.end - 1e-8
+        const next = atEnd ? loop!.start : to
+        if (
+          (atEnd && !this.repeating) ||
+          (!loop && this.actualDuration !== undefined && next >= this.actualDuration - 1e-8)
+        )
           this.finish()
         else this.restart(next, false)
       } else this.refill()
@@ -450,8 +599,10 @@ export class PreviewPlayer {
       ) {
         const last = this.segments.at(-1)
         if (!last || last.nativeLoop) return
-        const loop = this.effectiveLoop()
-        const next = loop && last.to >= loop.end - 1e-8 ? loop.start : last.to
+        const loop = this.effectiveRange()
+        const atEnd = !!loop && last.to >= loop.end - 1e-8
+        if (atEnd && !this.repeating) return
+        const next = atEnd ? loop!.start : last.to
         if (!loop && this.actualDuration !== undefined && next >= this.actualDuration - 1e-8) return
         const spec = this.spec(next)
         const window = await this.window(spec, false)
@@ -493,6 +644,7 @@ export class PreviewPlayer {
     this.generation++
     this.epoch++
     for (const segment of [...this.segments]) this.removeSegment(segment, true)
+    this.flushProtection()
     if (abortRequests) this.abortRequests()
     this.paused = true
     this.offset = position
@@ -516,7 +668,7 @@ export class PreviewPlayer {
     this.pendingPlay = false
     this.paused = true
     this.ended = true
-    this.offset = this.actualDuration ?? position
+    this.offset = this.effectiveRange()?.end ?? this.actualDuration ?? position
     this.events.buffering?.(false)
     this.events.ended()
   }
@@ -527,6 +679,7 @@ export class PreviewPlayer {
     this.generation++
     this.epoch++
     for (const segment of [...this.segments]) this.removeSegment(segment, true)
+    this.flushProtection()
     this.abortRequests()
     this.offset = position
     this.paused = true
@@ -536,11 +689,14 @@ export class PreviewPlayer {
 
   dispose(): void {
     this.pause()
+    this.disposed = true
     this.version++
     this.windows.clear()
     this.info = undefined
     this.url = undefined
     this.gain?.disconnect()
+    this.outputGate?.disconnect()
+    this.retireProtectionNode()
     if (this.context) void this.context.close().catch(() => {})
   }
 }

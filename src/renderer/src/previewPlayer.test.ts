@@ -29,6 +29,11 @@ let silentGap: { start: number; end: number } | undefined
 let nodes: FakeNode[]
 let events: { loaded: Mock; play: Mock; pause: Mock; ended: Mock; error: Mock; buffering: Mock }
 let player: PreviewPlayer
+let workletModule: Mock
+let worklets: { options: AudioWorkletNodeOptions; parameters: Map<string, { value: number; setValueAtTime: Mock }>;
+  port: { onmessage: ((event: { data: unknown }) => void) | null; postMessage: Mock; close: Mock };
+  connect: Mock; disconnect: Mock; onprocessorerror: ((event: Event) => void) | null }[]
+let gains: { gain: { value: number; setTargetAtTime: Mock; setValueAtTime: Mock; cancelScheduledValues: Mock }; connect: Mock; disconnect: Mock }[]
 
 async function flush() {
   for (let i = 0; i < 50; i++) await Promise.resolve()
@@ -110,6 +115,7 @@ beforeEach(() => {
   sourceLevel = 0.25
   silentGap = undefined
   nodes = []
+  gains = []; worklets = []; workletModule = vi.fn(async () => {})
   events = {
     loaded: vi.fn(),
     play: vi.fn(),
@@ -130,7 +136,8 @@ beforeEach(() => {
         return now
       }
       sampleRate = 8000
-      destination = {}
+      audioWorklet = { addModule: workletModule }
+      destination = { channelCount: 2 }
       resume = async () => {}
       close = async () => {}
       createBuffer = (channels: number, frames: number, rate: number) => {
@@ -143,11 +150,12 @@ beforeEach(() => {
           getChannelData: (channel: number) => data[channel]
         }
       }
-      createGain = () => ({
-        gain: { value: 1, setTargetAtTime: vi.fn() },
-        connect: vi.fn(),
-        disconnect: vi.fn()
-      })
+      createGain = () => {
+        const param = { value: 1, setTargetAtTime: vi.fn(), setValueAtTime: vi.fn(), cancelScheduledValues: vi.fn() }
+        param.setValueAtTime.mockImplementation((value: number) => { param.value = value })
+        const gain = { gain: param, connect: vi.fn(), disconnect: vi.fn() }
+        gains.push(gain); return gain
+      }
       createChannelSplitter = () => ({ connect: vi.fn(), disconnect: vi.fn() })
       createBufferSource = () => {
         const node: FakeNode = {
@@ -189,11 +197,96 @@ beforeEach(() => {
       }
     }
   )
+  vi.stubGlobal('AudioWorkletNode', class {
+    parameters = new Map<string, { value: number; setValueAtTime: Mock }>()
+    port = { onmessage: null as ((event: { data: unknown }) => void) | null, postMessage: vi.fn(), close: vi.fn() }
+    connect = vi.fn(); disconnect = vi.fn()
+    onprocessorerror: ((event: Event) => void) | null = null
+    constructor(_context: unknown, _name: string, readonly options: AudioWorkletNodeOptions) {
+      const param = { value: options.parameterData?.enabled ?? 0, setValueAtTime: vi.fn() }
+      param.setValueAtTime.mockImplementation((value: number) => { param.value = value })
+      this.parameters.set('enabled', param); worklets.push(this)
+    }
+  })
   player = new PreviewPlayer(events)
 })
 afterEach(() => {
   player.dispose()
   vi.unstubAllGlobals()
+})
+
+it('keeps the default OFF path free of worklet loading', async () => {
+  player.load('audio.wav'); await player.play()
+  expect(workletModule).not.toHaveBeenCalled(); expect(worklets).toHaveLength(0)
+})
+
+it('waits for protection before starting any source and routes it after the listening volume', async () => {
+  let release!: () => void
+  workletModule.mockImplementation(() => new Promise<void>(resolve => { release = resolve }))
+  await player.setEarProtection(true); player.load('audio.wav')
+  const pending = player.play(); await flush()
+  expect(nodes).toHaveLength(0); expect(events.play).not.toHaveBeenCalled(); expect(gains[1].gain.value).toBe(0)
+  release(); await pending; await flush()
+  expect(worklets).toHaveLength(1)
+  expect(worklets[0].options).toMatchObject({ outputChannelCount: [2], channelCount: 2,
+    channelCountMode: 'explicit', channelInterpretation: 'discrete', parameterData: { enabled: 1 } })
+  expect(gains[0].connect).toHaveBeenCalledWith(gains[1])
+  expect(gains[1].connect).toHaveBeenLastCalledWith(worklets[0])
+  expect(events.play).toHaveBeenCalledTimes(1)
+})
+
+it('switches protection live without reloading media, restarting a source or changing volume/varispeed', async () => {
+  player.load('audio.wav'); await player.play(); await flush(); await advanceTo(nodes[0].when + .5)
+  const active = currentNode(), count = nodes.length, requests = vi.mocked(fetch).mock.calls.length, position = player.currentTime
+  player.setVolume(2); await player.setEarProtection(true); await flush()
+  expect(currentNode()).toBe(active); expect(nodes).toHaveLength(count); expect(player.currentTime).toBe(position)
+  expect(vi.mocked(fetch).mock.calls.length).toBe(requests)
+  expect(gains[0].gain.setTargetAtTime).toHaveBeenLastCalledWith(2, now, .005)
+  await player.setEarProtection(false)
+  expect(worklets[0].parameters.get('enabled')!.value).toBe(0)
+  expect(currentNode()).toBe(active); expect(active.playbackRate.value).toBe(1)
+  player.setSumToMono(true); await flush()
+  expect(worklets.at(-1)!.options.outputChannelCount).toEqual([2])
+  expect(worklets).toHaveLength(1)
+  expect(currentNode()).toBe(active)
+})
+
+it('stops instead of silently playing unprotected audio when worklet loading fails', async () => {
+  workletModule.mockRejectedValue(new Error('Module blocked'))
+  await player.setEarProtection(true); player.load('audio.wav'); await player.play(); await flush()
+  expect(nodes).toHaveLength(0); expect(player.paused).toBe(true); expect(gains[1].gain.value).toBe(0)
+  expect(events.error).toHaveBeenCalledTimes(1)
+  expect(events.error.mock.calls[0][0].message).toContain('Playback stopped')
+  await player.setEarProtection(false); await player.play(); await flush()
+  expect(player.paused).toBe(false); expect(nodes.length).toBeGreaterThan(0)
+})
+
+it('stops a failed active processor and allows an explicit OFF fallback', async () => {
+  await player.setEarProtection(true); player.load('audio.wav'); await player.play(); await flush()
+  worklets[0].onprocessorerror?.(new Event('processorerror'))
+  expect(player.paused).toBe(true); expect(nodes.every(node => node.stopped)).toBe(true)
+  expect(events.error).toHaveBeenCalledTimes(1); expect(gains[1].gain.value).toBe(0)
+  await player.setEarProtection(false); await player.play(); await flush()
+  expect(player.paused).toBe(false)
+})
+
+it('flushes delayed audio on seeks/pauses, resets levels only on a new file, and closes retired ports', async () => {
+  await player.setEarProtection(true); player.load('audio.wav'); await player.play(); await flush()
+  const original = worklets[0]
+  original.port.postMessage.mockClear()
+  player.currentTime = 20; await flush()
+  expect(original.port.postMessage).toHaveBeenCalledWith({ type: 'flush' })
+  expect(original.port.postMessage).not.toHaveBeenCalledWith({ type: 'reset' })
+  // A changed physical output format retires the old processor.
+  const context = nodes[0].context as { destination: { channelCount: number } }
+  context.destination.channelCount = 1
+  player.setSumToMono(true); await flush()
+  expect(original.port.close).toHaveBeenCalledTimes(1)
+  const current = worklets.at(-1)!
+  current.port.postMessage.mockClear()
+  player.pause(); expect(current.port.postMessage).toHaveBeenCalledWith({ type: 'flush' })
+  expect(current.port.postMessage).not.toHaveBeenCalledWith({ type: 'reset' })
+  player.load('other.wav'); expect(current.port.postMessage).toHaveBeenCalledWith({ type: 'reset' })
 })
 
 it('starts a twelve-minute file after its first bounded window and schedules only a few windows ahead', async () => {
@@ -217,7 +310,7 @@ it('starts a twelve-minute file after its first bounded window and schedules onl
   ).toBe(true)
 })
 
-it('changes speed live through -99% and +100% without restarting the active audio node or jumping', async () => {
+it('changes speed live through -99% and +200% without restarting the active audio node or jumping', async () => {
   player.load('audio.wav')
   await player.play()
   await flush()
@@ -228,12 +321,12 @@ it('changes speed live through -99% and +100% without restarting the active audi
   expect(player.currentTime).toBeCloseTo(10, 6)
   await advanceTo(now + 10)
   expect(player.currentTime).toBeCloseTo(10.1, 6)
-  player.playbackRate = 2
+  player.playbackRate = 3
   expect(active.stop).not.toHaveBeenCalled()
   await advanceTo(now + 5)
-  expect(player.currentTime).toBeCloseTo(20.1, 6)
+  expect(player.currentTime).toBeCloseTo(25.1, 6)
   player.playbackRate = 1
-  expect(player.currentTime).toBeCloseTo(20.1, 6)
+  expect(player.currentTime).toBeCloseTo(25.1, 6)
   expect(events.play).toHaveBeenCalledTimes(1)
   expect(events.error).not.toHaveBeenCalled()
 })
@@ -243,7 +336,7 @@ it('keeps short loops on the audio thread with source-time seek, pause and resum
   await player.play()
   await flush()
   player.currentTime = 10
-  player.setLoop({ start: 10, end: 12 })
+  player.setPlaybackRange({ start: 10, end: 12 }, true)
   player.playbackRate = 0.5
   await flush()
   const looping = nodes.at(-1)!
@@ -276,7 +369,7 @@ it('keeps fractional-speed scheduling on the native Float32 audio clock', async 
 
 it('loops long selections across native scheduled windows without advancing through missing audio', async () => {
   player.load('audio.wav')
-  player.setLoop({ start: 10, end: 20 })
+  player.setPlaybackRange({ start: 10, end: 20 }, true)
   player.currentTime = 10
   await player.play()
   await flush()
@@ -509,7 +602,7 @@ it('honors an explicit seek to zero and selected-region boundaries even inside t
   expect(player.currentTime).toBe(0)
   expect(nodes[0].start.mock.calls[0][1]).toBe(0)
   player.load('region.wav')
-  player.setLoop({ start: 0, end: 3 })
+  player.setPlaybackRange({ start: 0, end: 3 }, true)
   await player.play()
   await flush()
   expect(player.currentTime).toBe(0)
@@ -625,4 +718,171 @@ it('releases loading and reports a failed silence scan once without starting aud
   expect(events.error).toHaveBeenCalledTimes(1)
   expect(events.buffering).toHaveBeenLastCalledWith(false)
   expect(nodes).toHaveLength(0)
+})
+
+
+it('repeats a short whole file on the audio clock using one bounded decode and its true EOF', async () => {
+  sourceDuration = 2.5
+  player.load('short-repeat.wav', 900)
+  player.setPlaybackRange(null, true)
+  await player.play(); await flush()
+  expect(nodes.at(-1)!.loop).toBe(true)
+  expect(nodes.at(-1)!.loopStart).toBe(0)
+  expect(nodes.at(-1)!.loopEnd).toBeCloseTo(2.5)
+  await advanceTo(nodes[0].when + 7.75)
+  expect(player.currentTime).toBeCloseTo(.25, 6)
+  expect(player.paused).toBe(false)
+  expect(events.ended).not.toHaveBeenCalled()
+  expect(events.play).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => new URL(String(url)).searchParams.get('preview') === 'chunk')).toHaveLength(1)
+})
+
+it('repeats a long whole file across bounded windows without trusting a shorter duration hint', async () => {
+  sourceDuration = 10.25
+  player.load('long-repeat.wav', 3)
+  player.setPlaybackRange(null, true)
+  await player.play(); await flush()
+  await advanceTo(nodes[0].when + 25.5)
+  expect(player.currentTime).toBeCloseTo(5, 6)
+  expect(player.duration).toBeCloseTo(10.25)
+  expect(player.paused).toBe(false)
+  expect(events.ended).not.toHaveBeenCalled()
+  expect(events.play).toHaveBeenCalledTimes(1)
+  expect(events.error).not.toHaveBeenCalled()
+  expect(nodes.filter(node => !node.stopped && !node.finished).length).toBeLessThanOrEqual(3)
+})
+
+it('plays a selected region once and stops at its end when Loop Playback is off', async () => {
+  player.load('single-region.wav')
+  player.setPlaybackRange({ start: 10, end: 12 }, false)
+  await player.play(); await flush()
+  expect(player.currentTime).toBe(10)
+  expect(nodes.at(-1)!.loop).toBe(false)
+  await advanceTo(nodes[0].when + 3)
+  expect(player.currentTime).toBeCloseTo(12)
+  expect(player.paused).toBe(true)
+  expect(player.ended).toBe(true)
+  expect(events.ended).toHaveBeenCalledTimes(1)
+  await player.play(); await flush()
+  expect(player.currentTime).toBe(10)
+})
+
+it('turns whole-file repeat off live without jumping, finishes once and re-enables it from cache', async () => {
+  sourceDuration = 2.5
+  player.load('toggle-repeat.wav')
+  player.setPlaybackRange(null, true)
+  await player.play(); await flush()
+  await advanceTo(nodes[0].when + 6)
+  expect(player.currentTime).toBeCloseTo(1)
+  player.setPlaybackRange(null, false)
+  await flush()
+  expect(player.currentTime).toBeCloseTo(1)
+  await advanceTo(now + 2)
+  expect(player.paused).toBe(true)
+  expect(player.currentTime).toBe(2.5)
+  expect(events.ended).toHaveBeenCalledTimes(1)
+  const requests = vi.mocked(fetch).mock.calls.length
+  player.setPlaybackRange(null, true)
+  await player.play(); await flush()
+  expect(nodes.at(-1)!.loop).toBe(true)
+  expect(vi.mocked(fetch).mock.calls).toHaveLength(requests)
+})
+
+it('turns selected-region repeat off live and stops at the selection rather than the source EOF', async () => {
+  player.load('region-toggle.wav')
+  player.setPlaybackRange({ start: 10, end: 12 }, true)
+  await player.play(); await flush()
+  await advanceTo(nodes[0].when + 5)
+  expect(player.currentTime).toBeCloseTo(11)
+  player.setPlaybackRange({ start: 10, end: 12 }, false)
+  await flush()
+  expect(player.currentTime).toBeCloseTo(11)
+  await advanceTo(now + 2)
+  expect(player.currentTime).toBe(12)
+  expect(player.paused).toBe(true)
+  expect(events.ended).toHaveBeenCalledTimes(1)
+})
+
+it('preserves varispeed timing through whole-file repeats', async () => {
+  sourceDuration = 2.5
+  player.load('speed-repeat.wav')
+  player.setPlaybackRange(null, true)
+  await player.play(); await flush()
+  const anchor = nodes[0].when
+  player.playbackRate = .5
+  await advanceTo(anchor + 7)
+  expect(player.currentTime).toBeCloseTo(1, 6)
+  player.playbackRate = 2
+  await advanceTo(now + 2)
+  expect(player.currentTime).toBeCloseTo(0, 6)
+  expect(events.play).toHaveBeenCalledTimes(1)
+})
+
+it('still skips initial digital silence with whole-file repeat enabled and preserves an explicit silent region', async () => {
+  sourceDuration = 2.5; sourceOnset = 1
+  player.load('repeat-onset.wav')
+  player.setPlaybackRange(null, true)
+  await player.play(); await flush()
+  expect(player.currentTime).toBe(1)
+  player.pause()
+  player.setPlaybackRange({ start: 0, end: .5 }, true)
+  player.currentTime = 0
+  await player.play(); await flush()
+  expect(player.currentTime).toBe(0)
+  expect(nodes.at(-1)!.loopStart).toBe(0)
+  expect(nodes.at(-1)!.loopEnd).toBe(.5)
+})
+
+it('does not spin an entirely silent source when whole-file repeat is enabled', async () => {
+  sourceDuration = 2.5; sourceOnset = null
+  player.load('silent-repeat.wav')
+  player.setPlaybackRange(null, true)
+  await player.play(); await flush()
+  expect(player.paused).toBe(true)
+  expect(player.ended).toBe(true)
+  expect(nodes).toHaveLength(0)
+  expect(events.ended).toHaveBeenCalledTimes(1)
+})
+
+it('stops a long nonrepeating selection at its boundary across scheduled windows', async () => {
+  player.load('long-single-region.wav')
+  player.setPlaybackRange({ start: 10, end: 20 }, false)
+  await player.play(); await flush()
+  const anchor = nodes[0].when
+  await advanceTo(anchor + 9)
+  expect(player.paused).toBe(false)
+  expect(player.currentTime).toBeCloseTo(19)
+  await advanceTo(anchor + 11)
+  expect(player.paused).toBe(true)
+  expect(player.currentTime).toBe(20)
+  expect(events.ended).toHaveBeenCalledTimes(1)
+})
+
+it('replaces a prior selected loop with whole-file repeating on a new source', async () => {
+  player.load('before.wav')
+  player.setPlaybackRange({ start: 10, end: 12 }, true)
+  await player.play(); await flush()
+  const old = nodes.at(-1)!
+  sourceDuration = 2.5
+  player.load('after.wav')
+  player.setPlaybackRange(null, true)
+  await player.play(); await flush()
+  expect(old.stop).toHaveBeenCalled()
+  expect(player.currentTime).toBe(0)
+  expect(nodes.at(-1)!.loopStart).toBe(0)
+  expect(nodes.at(-1)!.loopEnd).toBe(2.5)
+})
+
+it('retains validated range values and rejects an invalid region instead of enabling whole-file repeat', async () => {
+  player.load('safe-region.wav')
+  const region = { start: 10, end: 12 }
+  player.setPlaybackRange(region, true)
+  region.end = 40
+  await player.play(); await flush()
+  expect(nodes.at(-1)!.loopEnd).toBeCloseTo(12 - 9.98)
+  player.pause()
+  player.load('invalid-region.wav')
+  player.setPlaybackRange({ start: 2, end: 1 }, true)
+  await player.play(); await flush()
+  expect(nodes.filter(node => !node.stopped && !node.finished).every(node => !node.loop)).toBe(true)
 })

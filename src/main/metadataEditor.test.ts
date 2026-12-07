@@ -22,6 +22,7 @@ import { readCatalogMedia, decodeSmedDocument, metadataXml } from './mediaMetada
 import { readEditableMetadata, saveEditableMetadata, recoverMetadataEdits } from './metadataEditor'
 import { writeWaveMetadata } from './waveMetadataWriter'
 import { MetadataBatch } from './batchMetadata'
+import { saveSyncPoint, savedSyncPoint } from './syncPoints'
 import { editableMetadata, type EditableMetadata } from '../shared/metadataEditing'
 import ucs from './ucs-8.2.1.json'
 
@@ -346,6 +347,72 @@ it('edits legacy RIFF files that store the total file length and normalizes thei
   expect((await readEditableMetadata(catalog!, recovery, path)).fields).toEqual(edited)
 })
 
+it.each([
+  { id: 'SNDM', countedPad: false, trailer: '' },
+  { id: 'ovwf', countedPad: true, trailer: '' },
+  { id: 'JUNK', countedPad: false, trailer: 'Opaque trailer retained' }
+])('normalizes an omitted terminal $id alignment byte (countedPad=$countedPad) without changing payloads', async ({ id, countedPad, trailer }) => {
+  const payload = Buffer.alloc(257, 0x34)
+  const unpadded = chunk(id, payload).subarray(0, -1)
+  const container = Buffer.concat([wave(), unpadded])
+  container.writeUInt32LE(container.length - 8 + Number(countedPad), 4)
+  const bytes = Buffer.concat([container, Buffer.from(trailer)])
+  const [path] = await initialize(['terminal-odd.wav'], bytes)
+  const snapshot = await readEditableMetadata(catalog!, recovery, path)
+  await saveEditableMetadata(catalog!, recovery, { ...snapshot, fields: edited })
+  const output = await readFile(path), end = output.readUInt32LE(4) + 8
+  expect(end % 2).toBe(0)
+  expect(output.subarray(end)).toEqual(Buffer.from(trailer))
+  expect(chunks(output).get(id)).toEqual(payload)
+  for (const preserved of ['fmt ', 'data']) expect(chunks(output).get(preserved)).toEqual(chunks(bytes).get(preserved))
+  expect((await readEditableMetadata(catalog!, recovery, path)).fields).toEqual(edited)
+})
+
+it.each([false, true])('pads a terminal odd audio payload in RF64=%s while preserving every 8-bit PCM sample', async rf64 => {
+  const fmt = Buffer.alloc(16)
+  fmt.writeUInt16LE(1, 0); fmt.writeUInt16LE(1, 2); fmt.writeUInt32LE(48000, 4)
+  fmt.writeUInt32LE(48000, 8); fmt.writeUInt16LE(1, 12); fmt.writeUInt16LE(8, 14)
+  const samples = Buffer.from([0, 32, 128, 224, 255]), data = chunk('data', samples).subarray(0, -1)
+  if (rf64) data.writeUInt32LE(0xffffffff, 4)
+  const ds64 = Buffer.alloc(28); ds64.writeBigUInt64LE(5n, 8); ds64.writeBigUInt64LE(5n, 16)
+  const body = Buffer.concat([Buffer.from('WAVE'), ...(rf64 ? [chunk('ds64', ds64)] : []), chunk('fmt ', fmt), data])
+  const header = Buffer.alloc(8); header.write(rf64 ? 'RF64' : 'RIFF'); header.writeUInt32LE(rf64 ? 0xffffffff : body.length, 4)
+  const bytes = Buffer.concat([header, body])
+  if (rf64) bytes.writeBigUInt64LE(BigInt(bytes.length - 8 + 1), 20)
+  const [path] = await initialize(['odd-pcm.wav'], bytes)
+  const snapshot = await readEditableMetadata(catalog!, recovery, path)
+  await saveEditableMetadata(catalog!, recovery, { ...snapshot, fields: edited })
+  const output = await readFile(path)
+  expect(chunks(output).get('data')).toEqual(samples)
+  expect(chunks(output).get('fmt ')).toEqual(fmt)
+  expect((await readCatalogMedia(path, output.length)).pcm?.frames).toBe(5)
+  expect((rf64 ? Number(output.readBigUInt64LE(20)) + 8 : output.readUInt32LE(4) + 8)).toBe(output.length)
+  expect(output.length % 2).toBe(0)
+})
+
+it('preserves an unpadded container byte-for-byte when the requested metadata is unchanged', async () => {
+  const bytes = Buffer.concat([wave(), chunk('SNDM', Buffer.alloc(257, 0x34)).subarray(0, -1)])
+  bytes.writeUInt32LE(bytes.length - 8 + 1, 4)
+  const [path] = await initialize(['unchanged-unpadded.wav'], bytes)
+  const fields = (await readEditableMetadata(catalog!, recovery, path)).fields
+  const output = join(audio, 'same.wav')
+  await writeWaveMetadata(path, output, fields)
+  expect(await readFile(output)).toEqual(bytes)
+})
+
+it.each(['payload', 'trailer', 'even-header'])('does not disguise genuine %s truncation as missing terminal padding', async kind => {
+  let bytes: Buffer
+  if (kind === 'even-header') { bytes = wave(); bytes.writeUInt32LE(bytes.length - 8 + 1, 4) }
+  else {
+    const malformed = chunk('SNDM', Buffer.alloc(257, 0x34)).subarray(0, -2)
+    const container = Buffer.concat([wave(), malformed]); container.writeUInt32LE(container.length - 8, 4)
+    bytes = kind === 'trailer' ? Buffer.concat([container, Buffer.from('TRAILER DATA')]) : container
+  }
+  const [path] = await initialize(['bad-payload.wav'], bytes)
+  await expect(writeWaveMetadata(path, join(audio, 'rejected.wav'), edited)).rejects.toThrow(/Invalid WAV chunk/)
+  expect(await readFile(path)).toEqual(bytes)
+})
+
 it.each([4, 8, 16])(
   'still rejects genuinely truncated chunks with %i missing bytes',
   async (missing) => {
@@ -564,6 +631,7 @@ it.each([1, 2, 6])(
     const original = await readFile(paths[0])
     const snapshot = await readEditableMetadata(catalog!, recovery, paths[0])
     const id = database.getSoundByPath(catalog!.db, paths[0])!.id
+    const syncPoint = await saveSyncPoint(catalog!.db, id, paths[0], 0)
     const saved = await saveEditableMetadata(catalog!, recovery, {
       ...snapshot,
       fields: edited,
@@ -571,6 +639,8 @@ it.each([1, 2, 6])(
     })
     expect(saved.id).toBe(id)
     expect(saved.popularity).toBe(47)
+    expect(saved.syncPoint).toEqual(syncPoint)
+    expect(await savedSyncPoint(catalog!.db, saved.path)).toEqual(syncPoint)
     expect(saved.filename).toBe('New001.wav')
     expect(saved.path).toBe(join(audio, count === 1 ? 'New001.wav' : 'New001.L.wav'))
     for (const old of paths) await expect(fs.stat(old)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -581,6 +651,7 @@ it.each([1, 2, 6])(
     expect(database.getSoundByPath(catalog!.db, saved.path)).toMatchObject({
       id,
       popularity: 47,
+      syncPoint,
       channels: count === 1 ? 1 : count
     })
     expect(await readdir(recovery)).toEqual([])
@@ -672,6 +743,22 @@ it('previews in the frozen library sort order without writing files and saves ex
   expect((await readEditableMetadata(catalog!, recovery, join(audio, 'B.wav'))).fields.source).toBe(
     'SRC001'
   )
+})
+
+it('keeps similarity display order for batch numbering instead of replacing it with a filename sort', async () => {
+  const paths = await initialize(['B.wav', 'A.wav'])
+  batch = await MetadataBatch.create(randomUUID(), catalog!, join(root, 'drafts'), recovery)
+  const ids = paths.map(path => database.getSoundByPath(catalog!.db, path)!.id)
+  await batch.prepare(catalog!, ids, 'filename', 'asc', undefined, true)
+  await batch.preview(catalog!, [
+    { kind: 'set', field: 'source', value: 'SRC' },
+    { kind: 'number', field: 'source', start: 0, width: 3 }
+  ])
+  expect(batch.page().rows.map(row => row.filename)).toEqual(['B.wav', 'A.wav'])
+  expect(batch.page().rows.map(row => row.after.source)).toEqual(['SRC000', 'SRC001'])
+  await batch.save(catalog!)
+  expect((await readEditableMetadata(catalog!, recovery, paths[0])).fields.source).toBe('SRC000')
+  expect((await readEditableMetadata(catalog!, recovery, paths[1])).fields.source).toBe('SRC001')
 })
 
 it('replays undo/reset from originals and blocks duplicate destinations before Save', async () => {

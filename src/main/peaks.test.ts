@@ -172,12 +172,27 @@ describe('multichannel waveform decoding and cache', () => {
   it('stores prepared waveforms in the same channel-aware format', async () => {
     const source = join(userData.folder, 'prepared.wav')
     await writeFile(source, wave(2, 1024, (_, channel) => channel === 0 ? 0.25 : -0.75))
-    await prepareWaveform(source, new AbortController().signal)
+    expect(await prepareWaveform(source, new AbortController().signal)).toBe('generated')
     vi.spyOn(exportHelpers, 'getFfmpegPath').mockReturnValue(null)
+    expect(await prepareWaveform(source, new AbortController().signal)).toBe('reused')
     const result = await getWaveformPeaks(source)
     expect(result.channels).toHaveLength(2)
     expect(result.channels[0][0]).toBeCloseTo(0.25, 2)
     expect(result.channels[1][0]).toBeCloseTo(0.75)
+  })
+
+  it('promotes a cached overview without decoding and regenerates a changed source', async () => {
+    const source = join(userData.folder, 'updated.wav')
+    await writeFile(source, wave(2, 1024, () => 0.2))
+    await getWaveformPeaks(source)
+    const decoder = vi.spyOn(exportHelpers, 'getFfmpegPath').mockReturnValue(null)
+    expect(await prepareWaveform(source, new AbortController().signal)).toBe('reused')
+    expect(decoder).not.toHaveBeenCalled()
+    decoder.mockRestore()
+    // A different size invalidates the source cache key even on coarse timestamp filesystems.
+    await writeFile(source, wave(2, 2048, () => 0.6))
+    expect(await prepareWaveform(source, new AbortController().signal)).toBe('generated')
+    expect((await getWaveformPeaks(source)).channels[0][0]).toBeCloseTo(0.6, 2)
   })
 
   it('regenerates an incompatible aggregate cache instead of showing a merged waveform', async () => {

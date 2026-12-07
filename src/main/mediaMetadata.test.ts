@@ -144,7 +144,7 @@ function sampleFrames(version = 3): Buffer {
 
 function wave(
   id3: Buffer,
-  options: { originator?: string; smed?: boolean; xml?: string; id?: string; extra?: Buffer[] } = {}
+  options: { originator?: string; description?: string; bext?: boolean; smed?: boolean; xml?: string; id?: string; extra?: Buffer[] } = {}
 ): Buffer {
   const fmt = Buffer.alloc(16)
   fmt.writeUInt16LE(1)
@@ -154,13 +154,13 @@ function wave(
   fmt.writeUInt16LE(6, 12)
   fmt.writeUInt16LE(24, 14)
   const bext = Buffer.alloc(602)
-  bext.write('Sirens from a stationary vehicle')
+  bext.write(options.description ?? 'Sirens from a stationary vehicle')
   bext.write(options.originator ?? 'Soundminer', 256)
   bext.write('Unrelated origin reference', 288)
   const body = Buffer.concat([
     Buffer.from('WAVE'),
     chunk('fmt ', fmt),
-    chunk('bext', bext),
+    ...(options.bext === false ? [] : [chunk('bext', bext)]),
     chunk('data', Buffer.alloc(288)),
     chunk('iXML', Buffer.from(options.xml ?? '<BWFXML/>')),
     chunk(options.id ?? 'ID3 ', id3),
@@ -178,6 +178,75 @@ async function read(bytes: Buffer, name = 'sample.wav') {
   await writeFile(path, bytes)
   return readCatalogMedia(path, bytes.length)
 }
+
+it.each([
+  ['utf8', true], ['utf16le', true], ['utf8', false], ['utf16le', false]
+] as const)('reads a Soundminer %s Description with BWF present=%s without fabricating BWF fields', async (encoding, bext) => {
+  const description = "Ville, nuit calme, flaques d'eau & ventilation légère"
+  const bytes = wave(tag(sampleFrames()), {
+    bext, description: '', smed: false,
+    extra: [smed(`<MAGIC><Description>${description.replace('&', '&amp;')}</Description></MAGIC>`, encoding)]
+  })
+  const result = await read(bytes)
+  expect(result.metadata.description).toBe(description)
+  expect(result.metadata.bwf?.description).toBe(bext ? '' : undefined)
+  if (!bext) expect(result.metadata.bwf).toBeUndefined()
+  expect(result.audio).toEqual({ channels: 2, sampleRate: 48000, duration: 0.001 })
+  expect(await readFile(join(root, 'sample.wav'))).toEqual(bytes)
+})
+
+it('prefers SMED Description while retaining the physical BWF description and origin reference', async () => {
+  const result = await read(wave(tag(sampleFrames()), {
+    smed: false,
+    extra: [smed('<MAGIC><Description>Current description</Description><BWDescription>Older alias</BWDescription></MAGIC>')]
+  }))
+  expect(result.metadata).toMatchObject({
+    description: 'Current description',
+    bwf: { description: 'Sirens from a stationary vehicle', originatorReference: 'Unrelated origin reference' }
+  })
+})
+
+it('supports the Soundminer BWDescription alias when Description is absent', async () => {
+  expect((await read(wave(tag(sampleFrames()), {
+    smed: false, extra: [smed('<MAGIC><BWDescription>Legacy description</BWDescription></MAGIC>')]
+  }))).metadata.description).toBe('Legacy description')
+})
+
+it.each([
+  '<Description/>',
+  '<SLIPSOUND_EMPTY_FIELDS>description</SLIPSOUND_EMPTY_FIELDS><Description>Stale description</Description>'
+])('preserves an explicitly empty SMED description without resurrecting other descriptions: %s', async (fields) => {
+  const result = await read(wave(tag(sampleFrames()), {
+    smed: false,
+    xml: '<BWFXML><BWF><BWF_DESCRIPTION>Old iXML</BWF_DESCRIPTION></BWF></BWFXML>',
+    extra: [smed(`<MAGIC>${fields}<BWDescription>Old alias</BWDescription></MAGIC>`)]
+  }))
+  expect(result.metadata.description).toBe('')
+  expect(result.metadata.bwf?.description).toBe('Sirens from a stationary vehicle')
+})
+
+it.each([
+  '<BWF><BWF_DESCRIPTION>Explicit description</BWF_DESCRIPTION></BWF>',
+  '<BEXT><BWF_DESCRIPTION>Explicit description</BWF_DESCRIPTION></BEXT>',
+  '<USER><DESCRIPTION>Explicit description</DESCRIPTION></USER>'
+])('uses explicit iXML Description when BWF and SMED descriptions are absent: %s', async (fields) => {
+  const xml = `<BWFXML>${fields}<NOTE>Unrelated note</NOTE><TAKE>Unrelated take</TAKE></BWFXML>`
+  expect((await read(wave(tag(sampleFrames()), { description: '', xml }))).metadata.description)
+    .toBe('Explicit description')
+  expect((await read(wave(tag(sampleFrames()), { xml }))).metadata.description)
+    .toBe('Sirens from a stationary vehicle')
+})
+
+it('uses ID3 TIT3 as a last Description fallback only for Soundminer-authored media', async () => {
+  const id3 = tag(frame('TIT3', encoded('Échos lointains', 'utf8')))
+  expect((await read(wave(id3, { description: '', smed: false }))).metadata.description)
+    .toBe('Échos lointains')
+  const unrelated = await read(wave(id3, {
+    description: '', smed: false, originator: 'Other recorder',
+    xml: '<BWFXML><NOTE>Do not infer a description</NOTE><TAKE>Nor from a take</TAKE></BWFXML>'
+  }))
+  expect(unrelated.metadata.description).toBeUndefined()
+})
 
 it.each([3, 4])(
   'reads the three Soundminer ID3v2.%i fields after audio and ignores private blobs',
@@ -394,4 +463,33 @@ it('refreshes unchanged v6 files once, preserves legitimate cached categories/ID
   } finally {
     db.close()
   }
+})
+
+it('refreshes unchanged v8 descriptions into search, indexed ordering and light table pages, preserving IDs and Popularity', async () => {
+  const files = ['Zulu rainfall', 'Alpha breeze'].map(description => wave(tag(sampleFrames()), {
+    description: '', smed: false, extra: [smed(`<MAGIC><Description>${description}</Description></MAGIC>`)]
+  }))
+  await writeFile(join(root, 'a.wav'), files[0])
+  await writeFile(join(root, 'b.wav'), files[1])
+  let db = openDatabase(root)
+  try {
+    await reindexFolder(db, root)
+    const before = db.prepare('SELECT id, file_key FROM sounds ORDER BY filename').all()
+    db.prepare("UPDATE sounds SET catalog_version = 8, popularity = 37, metadata_json = ?, metadata_text = ''")
+      .run(JSON.stringify({ bwf: { description: '' } }))
+    db.close()
+    db = openDatabase(root)
+    expect(countMatchingSounds(db, { query: 'rainfall' })).toBe(0)
+    expect(await reindexFolder(db, root)).toMatchObject({ complete: true, fileCount: 2, errors: 0 })
+    expect(db.prepare('SELECT id, file_key FROM sounds ORDER BY filename').all()).toEqual(before)
+    const rows = searchTablePage(db, { query: '', sortBy: 'description', sortDir: 'asc' })
+    expect(rows.map(row => row.metadata?.description)).toEqual(['Alpha breeze', 'Zulu rainfall'])
+    expect(rows.every(row => row.popularity === 37)).toBe(true)
+    expect(searchTablePage(db, { query: 'rainfall' })[0].metadata?.description).toBe('Zulu rainfall')
+    expect(countMatchingSounds(db, { query: 'breeze' })).toBe(1)
+    expect(db.prepare('SELECT DISTINCT catalog_version FROM sounds').all())
+      .toEqual([{ catalog_version: CATALOG_METADATA_VERSION }])
+    expect(await readFile(join(root, 'a.wav'))).toEqual(files[0])
+    expect(await readFile(join(root, 'b.wav'))).toEqual(files[1])
+  } finally { db.close() }
 })

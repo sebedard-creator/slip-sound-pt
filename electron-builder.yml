@@ -14,6 +14,8 @@ files:
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
 
 asarUnpack:
+  - node_modules/onnxruntime-node/**
+  - node_modules/sharp/**
   - resources/**
   - node_modules/ffmpeg-static/**
 

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { countMatchingSounds, dbPathForFolder, getSoundByPath, insertSounds, MAX_SEARCH_PAGE, openDatabase,
+import { catalogCounts, countSounds, countMatchingSounds, dbPathForFolder, getSoundByPath, insertSounds, MAX_SEARCH_PAGE, openDatabase,
   searchSelectionPage, searchSounds, searchTablePage } from './db'
 
 let root: string
@@ -18,6 +18,25 @@ function add(n: number, description?: string, library?: string, source?: string)
       ...(description ? { bwf: { description, originator: '', originatorReference: '', originationDate: '',
         originationTime: '', timeReference: '0', version: 0, codingHistory: 'long history'.repeat(1000) } } : {}) } }])
 }
+
+it('distinguishes physical files, grouped sounds and unavailable media after split grouping and removal', () => {
+  expect(catalogCounts(db)).toEqual({ physicalFiles: 0, sounds: 0, availablePhysicalFiles: 0, availableSounds: 0 })
+  for (let i = 1; i <= 10; i++) add(i)
+  const path = (n: number): string => join(root, `sound-${n}.wav`)
+  for (const primary of [3, 5]) db.prepare('INSERT INTO sound_groups(primary_path,original_filename,original_filesize,version) VALUES(?,?,?,?)')
+    .run(path(primary), `sound-${primary}.wav`, primary, 'v1')
+  for (const [member, primary] of [[4, 3], [6, 5], [7, 5], [8, 5], [9, 5], [10, 5]])
+    db.prepare('INSERT INTO sound_members VALUES(?,?)').run(path(member), path(primary))
+  expect(catalogCounts(db)).toEqual({ physicalFiles: 10, sounds: 4, availablePhysicalFiles: 10, availableSounds: 4 })
+  for (let n = 5; n <= 10; n++) db.prepare('UPDATE sounds SET missing=1 WHERE path=?').run(path(n))
+  expect(catalogCounts(db)).toEqual({ physicalFiles: 10, sounds: 4, availablePhysicalFiles: 4, availableSounds: 3 })
+  db.prepare('DELETE FROM sound_members WHERE primary_path=?').run(path(3))
+  db.prepare('DELETE FROM sound_groups WHERE primary_path=?').run(path(3))
+  for (const n of [3, 4]) db.prepare('DELETE FROM sounds WHERE path=?').run(path(n))
+  expect(catalogCounts(db)).toEqual({ physicalFiles: 8, sounds: 3, availablePhysicalFiles: 2, availableSounds: 2 })
+  expect(countSounds(db)).toBe(3)
+  expect(countMatchingSounds(db, { query: '', availableOnly: true })).toBe(2)
+})
 
 it('keeps indexed metadata projections in sync with rescans and direct JSON updates', () => {
   add(1, 'Wind', 'Forest', 'Recorder A')
@@ -48,7 +67,7 @@ it('returns light table pages and cursor-based selection pages without bulk meta
   const full = searchSounds(db, { query: 'wind' })
   const page = searchTablePage(db, { query: 'wind' })
   expect(full[0].metadata?.bwf?.codingHistory?.length).toBeGreaterThan(1000)
-  expect(page[0].metadata?.bwf?.description).toBe('wind')
+  expect(page[0].metadata?.description).toBe('wind')
   expect(page[0].metadata?.bwf?.codingHistory).toBeUndefined()
   const selected = searchSelectionPage(db, { query: 'wind', channels: 1 }, 2)
   expect(selected.map(row => row.id)).toEqual([4, 6, 8])
@@ -73,6 +92,41 @@ it('migrates existing metadata without changing local edits or popularity', () =
     expect(migrated.prepare("SELECT sql FROM sqlite_master WHERE name = 'sounds_fts'").get()?.sql).toContain("prefix = '2 3'")
     expect(migrated.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok')
   } finally { migrated.close() }
+})
+
+it('upgrades existing description projection triggers and preserves canonical empty values over stale BWF text', () => {
+  add(1, 'Physical description', 'Library', 'Source')
+  db.exec(`UPDATE sounds SET catalog_version = 8, popularity = 37;
+    DROP TRIGGER sounds_sort_ai; DROP TRIGGER sounds_sort_au;`)
+  const projection = `sort_description = NULLIF(json_extract(metadata_json, '$.bwf.description'), ''),
+    sort_library = NULLIF(json_extract(metadata_json, '$.library'), ''),
+    sort_source = NULLIF(json_extract(metadata_json, '$.source'), '')`
+  db.exec(`CREATE TRIGGER sounds_sort_ai AFTER INSERT ON sounds BEGIN
+      UPDATE sounds SET ${projection} WHERE id = new.id; END;
+    CREATE TRIGGER sounds_sort_au AFTER UPDATE OF metadata_json ON sounds
+    WHEN old.metadata_json IS NOT new.metadata_json BEGIN
+      UPDATE sounds SET ${projection} WHERE id = new.id; END;`)
+  db.close()
+  db = openDatabase(root)
+  expect(searchTablePage(db, { query: '' })[0]).toMatchObject({
+    id: 1, popularity: 37, metadata: { description: 'Physical description' }
+  })
+  for (const name of ['sounds_sort_ai', 'sounds_sort_au']) {
+    expect(db.prepare('SELECT sql FROM sqlite_master WHERE name = ?').get(name)?.sql)
+      .toContain("'$.description'")
+  }
+  const update = db.prepare('UPDATE sounds SET metadata_json = ? WHERE id = 1')
+  update.run(JSON.stringify({ description: 'Soundminer description', bwf: { description: 'Physical description' } }))
+  expect(searchTablePage(db, { query: '' })[0].metadata?.description).toBe('Soundminer description')
+  update.run(JSON.stringify({ description: '', bwf: { description: 'Stale description' } }))
+  expect(db.prepare('SELECT sort_description FROM sounds WHERE id = 1').get()?.sort_description).toBeNull()
+  expect(searchTablePage(db, { query: '' })[0].metadata?.description).toBe('')
+  add(2, 'Legacy BWF fallback')
+  update.run('{malformed JSON')
+  expect(db.prepare('SELECT sort_description FROM sounds WHERE id = 1').get()?.sort_description).toBeNull()
+  expect(searchTablePage(db, { query: '', sortBy: 'description' })[0].metadata?.description)
+    .toBe('Legacy BWF fallback')
+  expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok')
 })
 
 it('invalidates FTS strategy estimates after updates from the same connection', () => {

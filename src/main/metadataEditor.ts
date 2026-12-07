@@ -24,7 +24,7 @@ import {
   type SoundState
 } from './db'
 import { filenameStem, metadataTargetNames } from '../shared/batchMetadata'
-import { audioSourceVersion, splitAudioSource } from './audioSource'
+import { audioFileKey, audioSourceVersion, splitAudioSource } from './audioSource'
 import { readCatalogMedia } from './mediaMetadata'
 import { sameSourceIdentity, sourceIdentity } from './indexer'
 import { copyMetadataFile, writeWaveMetadata } from './waveMetadataWriter'
@@ -161,7 +161,7 @@ async function refresh(
       metadata,
       filesize: Number(info.size),
       mtime: Number(info.mtimeMs),
-      fileKey: `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+      fileKey: audioFileKey(info)
     })
   }
   const group = await splitAudioSource(paths[0])
@@ -372,18 +372,21 @@ async function finishJournal(
       catalog.db,
       mappings.map((mapping) => ({ id: mapping.id, from: mapping.to, to: mapping.from }))
     )
-    await refresh(catalog, paths, priorStates)
   } else {
     renameCatalogMetadataPaths(catalog.db, mappings)
-    const renamedStates = journal.states.map(({ name, ...state }) => ({
-      ...state,
-      path: join(directory, journal.files.find((file) => file.name === name)?.target ?? name)
-    }))
-    await refresh(catalog, targets, journal.metadataChanged === false ? renamedStates : undefined)
   }
   // The stage is an owned UUID child of the verified source directory. Audio
   // originals are never recursive cleanup targets; keep the journal until cleanup ends.
   await rm(stage, { recursive: true, force: true })
+  // Removing staged hard links changes ctime. Record the final source stamp so
+  // reindexing and saved Sync Points do not mistake our cleanup for an outside edit.
+  const committed = journal.state === 'committed'
+  const renamedStates = journal.states.map(({ name, ...state }) => ({
+    ...state,
+    path: join(directory, journal.files.find((file) => file.name === name)?.target ?? name)
+  }))
+  await refresh(catalog, committed ? targets : paths,
+    committed ? journal.metadataChanged === false ? renamedStates : undefined : priorStates)
   await unlink(join(storage, journal.id + '.json'))
   await syncDirectory(storage)
 }

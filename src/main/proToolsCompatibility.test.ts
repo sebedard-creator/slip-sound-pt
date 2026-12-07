@@ -14,6 +14,7 @@ type Result = ProToolsPlacement & {
   target?: ProToolsTarget
 }
 interface Scenario {
+  timeline?: { start: string; end: string }[]
   serve?: string[][]
   delayedReads?: boolean
   failFirstRead?: boolean
@@ -132,6 +133,9 @@ async function runHelper(version: string | null, args: string[], options: Scenar
         }
         if ((authorized && options.targetChanged === 'selection') || (sent > 0 && options.changedAfterChannel === 'selection')) {
           return { in_time: '900', out_time: String(BigInt(options.selectionEnd ?? '900') + 1n) }
+        }
+        if (sent > 0 && options.timeline?.[sent - 1]) return {
+          in_time: options.timeline[sent - 1].start, out_time: options.timeline[sent - 1].end
         }
         return { in_time: sent > 0 && options.selectionAfterChannel === 'end' ? end : '900',
           out_time: sent > 0 && options.selectionAfterChannel ? end : options.selectionEnd ?? '900' }
@@ -295,6 +299,145 @@ async function stackChannels(count: number, options: Scenario = {}, version = '2
 }
 
 describe('Pro Tools 2024.3 direct Spot', () => {
+  async function pointSpot(version: string, offset: string, options: Scenario = {}, start = '0', end = '48000') {
+    const target = (await runHelper(version, ['--session'], { selectionEnd: options.selectionEnd })).result.target!
+    return runHelper(version, [source, '48000', '24', '2', '3', target.token, '48000', start, end,
+      JSON.stringify([{ bytes: 100, sha256: 'a'.repeat(64) }]), 'null', offset], options)
+  }
+
+  it('aligns a full legacy sound Sync Point to the cursor using a signed native offset', async () => {
+    const { result, nativeCalls } = await pointSpot('2024.3.1', '300')
+    expect(result.message).toContain('Placed')
+    expect(nativeCalls).toEqual([['--authorize'], [source, '48000', '321', '-300']])
+  })
+
+  it('retains handles and shifts only timeline placement for a legacy source region', async () => {
+    const { result, nativeCalls } = await pointSpot('2024.3.1', '300', {}, '200', '4200')
+    expect(result.message).toContain('Placed')
+    expect(nativeCalls).toEqual([['--authorize'], [source, '4200', '321', '-300', '200']])
+  })
+
+  it('places modern clips earlier so the saved point lands on the captured cursor', async () => {
+    const { result, requests } = await pointSpot('2026.4.0', '300')
+    expect(result.message).toContain('sample 600')
+    expect(requests.find(request => request.command === 124)?.body).toMatchObject({
+      dst_location_data: { location: { location: '600' } }
+    })
+  })
+
+  it.each(['2024.3.1', '2026.4.0'])('gives a PT time selection priority over an out-of-region Sync Point on %s', async version => {
+    const { result, requests, nativeCalls } = await pointSpot(version, '50000', { selectionEnd: '1900' }, '200', '4200')
+    expect(result.message).toContain('Placed')
+    if (version === '2024.3.1') expect(nativeCalls).toEqual([['--authorize'], [source, '1200', '321', '0', '200']])
+    else expect(requests.find(request => request.command === 124)?.body).toMatchObject({
+      dst_location_data: { location: { location: '900' } }
+    })
+  })
+
+  it.each(['2024.3.1', '2026.4.0'])('rejects a position before sample zero before authorization or import on %s', async version => {
+    const { result, requests, nativeCalls } = await pointSpot(version, '901')
+    expect(result.error).toContain('before timeline sample zero')
+    expect(result.retryable).toBe(true)
+    expect(nativeCalls).toEqual([])
+    expect(requests.some(request => request.command === 123 || request.command === 124)).toBe(false)
+  })
+
+  it.each(['-1', '1.5', 'NaN', '9007199254740992', '48001'])('rejects malformed or out-of-range Sync Point offset %s before sending', async offset => {
+    const { result, nativeCalls } = await pointSpot('2024.3.1', offset)
+    expect(result.error).toMatch(/Sync Point/)
+    expect(nativeCalls).toEqual([])
+  })
+
+  it.each(['2024.3.1', '2026.4.0'])('keeps every stacked channel at the same shifted insertion on %s', async version => {
+    const target = (await runHelper(version, ['--session'], { monoTarget: true })).result.target!
+    const paths = [1, 2, 3].map(i => `/Sessions/Film/Audio Files/channel-${i}.wav`)
+    const { result, requests, nativeCalls } = await runHelper(version, ['--stack', JSON.stringify(paths),
+      '48000', '24', '1', '4', target.token, '48000', '0', '48000',
+      JSON.stringify(paths.map(() => ({ bytes: 100, sha256: 'a'.repeat(64) }))), 'null', '300'],
+      { monoTarget: true, timeline: paths.map(() => ({ start: '48600', end: '48600' })) })
+    expect(result.message).toContain('Placed 3 channels')
+    expect(result.message).toContain('at sample 600')
+    if (version === '2024.3.1') expect(nativeCalls.slice(1).map(call => call[3])).toEqual(['-300', '-48000', '-48000'])
+    else expect(requests.filter(request => request.command === 124).map(request =>
+      (request.body.dst_location_data as { location: { location: string } }).location.location)).toEqual(['600', '600', '600'])
+  })
+
+  it.each([{}, { position: '899' }, { position: '1000', previous: { start: '900', end: '999' } }])(
+    'rejects a malformed or discontinuous sequence context before native placement: %j', async cursor => {
+      const target = (await runHelper('2024.3.1', ['--session'])).result.target!
+      const { result, nativeCalls } = await runHelper('2024.3.1', [source, '48000', '24', '2', '3', target.token,
+        '48000', '0', '48000', JSON.stringify([{ bytes: 100, sha256: 'a'.repeat(64) }]), JSON.stringify(cursor)])
+      expect(result.error).toContain('Invalid consecutive Spot position')
+      expect(nativeCalls).toEqual([])
+    })
+  it.each(['unchanged', 'range', 'end'] as const)('chains five legacy clips when Pro Tools leaves its cursor as %s, ignoring fill length', async mode => {
+    const target = (await runHelper('2024.3.1', ['--session'], { selectionEnd: '1200' })).result.target!
+    const lengths = [48000, 24000, 12000, 1000, 2]
+    let position = 900
+    let previous: { start: string; end: string } | undefined
+    const timeline: { start: string; end: string }[] = []
+    const offsets: string[] = []
+    const serve = lengths.map((frames, index) => {
+      const cursor = { position: String(position), previous }
+      const lastRaw = timeline.at(-1)?.start ?? '900'
+      offsets.push(String(position - Number(lastRaw)))
+      previous = { start: String(position), end: String(position + frames) }
+      timeline.push(mode === 'range' ? previous : mode === 'end' ? { start: previous.end, end: previous.end } : { start: '900', end: '1200' })
+      position += frames
+      return [`/Sessions/Film/Audio Files/clip-${index}.wav`, '48000', '24', '2', '3', target.token,
+        String(frames), '0', String(frames), JSON.stringify([{ bytes: 100, sha256: 'a'.repeat(64) }]), JSON.stringify(cursor)]
+    })
+    const { replies, nativeCalls } = await runHelper('2024.3.1', [], { serve, timeline, selectionEnd: '1200' })
+    expect(replies).toHaveLength(5)
+    expect(replies.every(reply => reply.result.message && !reply.result.error)).toBe(true)
+    const sends = nativeCalls.filter(args => args[0] !== '--authorize')
+    expect(sends.map(args => args[1])).toEqual(lengths.map(String))
+    expect(sends.map(args => args[3])).toEqual(offsets)
+  })
+
+  it('stacks each stereo pair on a mono track while advancing only after the complete sound', async () => {
+    const target = (await runHelper('2024.3.1', ['--session'], { monoTarget: true })).result.target!
+    const lengths = [48000, 24000]
+    const timeline: { start: string; end: string }[] = []
+    let position = 900, previous: { start: string; end: string } | undefined
+    const serve = lengths.map((frames, index) => {
+      const cursor = { position: String(position), previous }
+      previous = { start: String(position), end: String(position + frames) }
+      timeline.push({ start: previous.end, end: previous.end }, { start: previous.end, end: previous.end })
+      position += frames
+      return ['--stack', JSON.stringify(['L', 'R'].map(channel => `/Sessions/Film/Audio Files/${index}.${channel}.wav`)),
+        '48000', '24', '1', '4', target.token, String(frames), '0', String(frames),
+        JSON.stringify(Array.from({ length: 2 }, () => ({ bytes: 100, sha256: 'a'.repeat(64) }))), JSON.stringify(cursor)]
+    })
+    const { replies, nativeCalls } = await runHelper('2024.3.1', [], { serve, timeline, monoTarget: true })
+    expect(replies.every(reply => reply.result.message && !reply.result.error)).toBe(true)
+    const sends = nativeCalls.filter(args => args[0] !== '--authorize')
+    expect(sends.map(args => args[3])).toEqual(['0', '-48000', '0', '-24000'])
+    expect(sends.map(args => args[1])).toEqual(['48000', '48000', '24000', '24000'])
+  })
+
+  it('uses exact explicit destination positions for modern Pro Tools without capping clips to its selection', async () => {
+    const target = (await runHelper('2026.4', ['--session'], { selectionEnd: '1200' })).result.target!
+    const serve = [900, 48900].map((position, index) => [source, '48000', '24', '2', '3', target.token,
+      '48000', '0', '48000', JSON.stringify([{ bytes: 100, sha256: 'a'.repeat(64) }]),
+      JSON.stringify({ position: String(position), ...(index ? { previous: { start: '900', end: '48900' } } : {}) })])
+    const { replies, requests } = await runHelper('2026.4', [], { serve, selectionEnd: '1200', timeline: [{ start: '48900', end: '48900' }] })
+    expect(replies.every(reply => reply.result.message && !reply.result.error)).toBe(true)
+    expect(requests.filter(request => request.command === 124).map(request => request.body.dst_location_data)).toEqual(
+      [900, 48900].map(position => ({ location_type: 'SLType_Start', location: { time_type: 'TLType_Samples', location: String(position) } })))
+    expect(requests.some(request => request.command === 127)).toBe(false)
+  })
+
+  it.each(['cursor', 'track', 'session', 'selection'] as const)('refuses the next sequence item after a foreign %s change', async change => {
+    const target = (await runHelper('2024.3.1', ['--session'])).result.target!
+    const serve = [900, 48900].map((position, index) => [source, '48000', '24', '2', '3', target.token,
+      '48000', '0', '48000', JSON.stringify([{ bytes: 100, sha256: 'a'.repeat(64) }]),
+      JSON.stringify({ position: String(position), ...(index ? { previous: { start: '900', end: '48900' } } : {}) })])
+    const { replies, nativeCalls } = await runHelper('2024.3.1', [], { serve, changedAfterChannel: change })
+    expect(replies[0].result.message).toBeTruthy()
+    expect(replies[1].result.error).toBeTruthy()
+    expect(nativeCalls.filter(args => args[0] !== '--authorize')).toHaveLength(1)
+  })
   it('keeps one connection and registration across persistent inspections, with independent reads in parallel', async () => {
     const { replies, requests, connections, concurrentReads } = await runHelper('2024.3.1', [], {
       serve: [['--session'], ['--session-path'], ['--session']], delayedReads: true

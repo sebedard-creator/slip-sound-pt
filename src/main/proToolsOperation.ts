@@ -1,4 +1,4 @@
-import type { ProToolsProgress, ProToolsProgressUpdate } from '../shared/proTools'
+import { isConfirmedPlacement, type ProToolsPlacement, type ProToolsProgress, type ProToolsProgressUpdate } from '../shared/proTools'
 
 export interface ProToolsWork {
   signal?: AbortSignal
@@ -43,5 +43,10 @@ export class ProToolsOperation implements ProToolsWork {
     this.signal.throwIfAborted()
     this.cancellable = false
     this.report({ phase: 'place', message: 'Handing media to Pro Tools…' })
+  }
+
+  prepareNext(placement: ProToolsPlacement): void {
+    if (this.cancellable || !isConfirmedPlacement(placement)) throw new Error('Cannot continue an unconfirmed Pro Tools placement.')
+    this.cancellable = true
   }
 }

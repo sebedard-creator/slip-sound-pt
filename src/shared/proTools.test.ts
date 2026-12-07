@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { isConfirmedPlacement, proToolsFillFrames } from './proTools'
+import { isConfirmedPlacement, proToolsFillFrames, proToolsChannelsCompatible, needsProToolsLfePadding } from './proTools'
 
 it('uses the selection length in samples and leaves cursor-only transfers uncapped', () => {
   expect(proToolsFillFrames({ position: '0', selectionEnd: '48000' })).toBe(48000)
@@ -7,6 +7,20 @@ it('uses the selection length in samples and leaves cursor-only transfers uncapp
   expect(proToolsFillFrames({ position: '900', selectionEnd: '900' })).toBeUndefined()
   expect(proToolsFillFrames({ position: '900' })).toBeUndefined()
   expect(proToolsFillFrames({ position: '90071992547409930', selectionEnd: '90071992547409940' })).toBe(10)
+})
+
+it('permits only the requested 5.0-to-5.1 expansion while retaining mono-track stacking', () => {
+  expect(proToolsChannelsCompatible(5, 6)).toBe(true)
+  expect(needsProToolsLfePadding(5, 6)).toBe(true)
+  expect(proToolsChannelsCompatible(6, 6)).toBe(true)
+  expect(needsProToolsLfePadding(6, 6)).toBe(false)
+  expect(proToolsChannelsCompatible(5, 1)).toBe(true)
+  expect(needsProToolsLfePadding(5, 1)).toBe(false)
+  expect(proToolsChannelsCompatible(5, 1, true)).toBe(true)
+  expect(needsProToolsLfePadding(5, 6, true)).toBe(false)
+  for (const source of [1, 2, 3, 4, 7, 8]) expect(proToolsChannelsCompatible(source, 6)).toBe(false)
+  expect(proToolsChannelsCompatible(1, 2)).toBe(false)
+  expect(proToolsChannelsCompatible(5, 6, true)).toBe(false)
 })
 
 it.each([

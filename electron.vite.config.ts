@@ -8,7 +8,8 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: { rollupOptions: { input: {
       index: resolve('src/main/index.ts'),
-      catalogQuery: resolve('src/main/catalogQuery.ts')
+      catalogQuery: resolve('src/main/catalogQuery.ts'),
+      similarityWorker: resolve('src/main/similarityWorker.ts')
     } } }
   },
   preload: {

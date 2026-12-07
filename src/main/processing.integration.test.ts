@@ -117,7 +117,7 @@ describe('varispeed with real ffmpeg', () => {
     expect(peak(w.data[0])).toBeCloseTo(0.5, 2)
   })
 
-  it.each([0.5, 1.5, 2])('links pitch and duration at %sx', async rate => {
+  it.each([0.5, 1.5, 2, 3])('links pitch and duration at %sx', async rate => {
     const w = await render(tone, rate)
     expect(Math.abs(seconds(w) - 2 / rate)).toBeLessThan(1 / RATE)
     expect(Math.abs(frequency(w.data[0], w.rate) - 440 * rate)).toBeLessThan(2)
@@ -234,7 +234,7 @@ describe('varispeed with real ffmpeg', () => {
     expect(peak(w.data[0])).toBeLessThan(0.000001)
   })
 
-  it.each([0, -1, 2.01, NaN, Infinity])('rejects invalid rate %s before rendering', async rate => {
+  it.each([0, -1, 3.01, NaN, Infinity])('rejects invalid rate %s before rendering', async rate => {
     await expect(render(tone, rate)).rejects.toThrow('Varispeed')
   })
 })

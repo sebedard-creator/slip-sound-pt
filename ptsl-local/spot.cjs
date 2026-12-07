@@ -123,7 +123,7 @@ let placedChannels = 0;
 let totalChannels = 0;
 async function spot(args = process.argv.slice(2)) {
   const stacking = args[0] === '--stack';
-  const [wav, sampleRate, bitDepth, channelCount, channelMask, expectedTarget, frames, sourceStart = '0', sourceEnd = frames, identityJson] = args.slice(stacking ? 1 : 0);
+  const [wav, sampleRate, bitDepth, channelCount, channelMask, expectedTarget, frames, sourceStart = '0', sourceEnd = frames, identityJson, sequenceJson, syncOffsetArg] = args.slice(stacking ? 1 : 0);
   const stack = stacking ? JSON.parse(wav) : null;
   if (stacking && (!Array.isArray(stack) || stack.length < 2 || stack.length > 32 ||
       stack.some(path => typeof path !== 'string' || !isAbsolute(path)) || new Set(stack).size !== stack.length ||
@@ -133,6 +133,22 @@ async function spot(args = process.argv.slice(2)) {
   totalChannels = stack?.length || 0;
   const pathOnly = wav === '--session-path';
   const inspecting = pathOnly || wav === '--session';
+  const sequence = sequenceJson === undefined || sequenceJson === 'null' ? undefined : JSON.parse(sequenceJson);
+  if (sequence !== undefined && (!sequence || typeof sequence !== 'object' || Array.isArray(sequence)))
+    throw Error('Invalid consecutive Spot position.');
+  const syncOffset = syncOffsetArg === undefined ? 0 : Number(syncOffsetArg);
+  if ((syncOffsetArg !== undefined && !/^\d+$/.test(syncOffsetArg)) || !Number.isSafeInteger(syncOffset) || syncOffset < 0 || (sequence && syncOffset))
+    throw Error('Invalid Sync Point offset.');
+  const anchor = sequence ? JSON.parse(expectedTarget) : undefined;
+  const sampleLocation = value => typeof value === 'string' && /^\d{1,32}$/.test(value);
+  if (sequence && (!sampleLocation(sequence.position) || !Array.isArray(anchor) || anchor.length !== 6 ||
+      !sampleLocation(anchor[2]) || !sampleLocation(anchor[3]) || BigInt(sequence.position) < BigInt(anchor[2]) ||
+      (sequence.previous ? !sampleLocation(sequence.previous.start) || !sampleLocation(sequence.previous.end) ||
+        BigInt(sequence.previous.start) < BigInt(anchor[2]) || BigInt(sequence.previous.end) <= BigInt(sequence.previous.start) ||
+        BigInt(sequence.previous.end) !== BigInt(sequence.position) : BigInt(sequence.position) !== BigInt(anchor[2])))) {
+    throw Error('Invalid consecutive Spot position.');
+  }
+  const previousSelection = sequence?.previous ? { ...sequence.previous, anchorStart:anchor[2], originalEnd:anchor[3] } : undefined;
   const formats = legacy ? {1:'TF_Mono', 2:'TF_Stereo', 6:'TF_5_1'} : {1:'TFormat_Mono', 2:'TFormat_Stereo', 6:'TFormat_5_1'};
   const format = formats[channelCount];
   if (!inspecting && (!format || (channelCount === '6' && channelMask !== '63'))) {
@@ -183,10 +199,11 @@ async function spot(args = process.argv.slice(2)) {
     let selectionEnd = validSelection ? out_time : null;
     // Spot may select its newly placed region or collapse the cursor at its end.
     // Accept only those exact states from our preceding send; other moves abort.
-    if (ownSelection && ((in_time === ownSelection.start && out_time === ownSelection.start) ||
+    if (ownSelection && ((ownSelection.anchorStart !== undefined && in_time === ownSelection.anchorStart && out_time === ownSelection.originalEnd) ||
+        (in_time === ownSelection.start && out_time === ownSelection.start) ||
         (in_time === ownSelection.start && out_time === ownSelection.end) ||
         (in_time === ownSelection.end && out_time === ownSelection.end))) {
-      position = ownSelection.start;
+      position = ownSelection.anchorStart ?? ownSelection.start;
       selectionEnd = ownSelection.originalEnd;
     }
     if (legacy) {
@@ -226,7 +243,7 @@ async function spot(args = process.argv.slice(2)) {
     return {position, selectionEnd, selectionStart:in_time, track:selected[0].id, name:selected[0].name, path:sessionPath,
       token:JSON.stringify([sessionPath, selected[0].id, position, selectionEnd, sample_rate, current_setting])};
   }
-  const before = await target();
+  const before = await target(previousSelection);
   if (inspecting) return {target:before};
   if (wav === '--check-target') return {message:before.name};
   if (expectedTarget && expectedTarget !== before.token) {
@@ -240,7 +257,12 @@ async function spot(args = process.argv.slice(2)) {
       !Number.isSafeInteger(availableEnd) || startFrame < 0 || availableEnd <= startFrame || availableEnd > mediaFrames) {
     throw Error('Invalid source region within the complete prepared WAV.');
   }
-  const fillLength = BigInt(before.selectionEnd) - BigInt(before.position);
+  const fillLength = sequence ? 0n : BigInt(before.selectionEnd) - BigInt(before.position);
+  // A Pro Tools time selection always takes priority over source Sync Point placement.
+  const effectiveSyncOffset = fillLength > 0n ? 0 : syncOffset;
+  if (effectiveSyncOffset > availableEnd - startFrame) throw Error('The Sync Point is outside the prepared region.');
+  const placementPosition = sequence?.position ?? String(BigInt(before.position) - BigInt(effectiveSyncOffset));
+  if (BigInt(placementPosition) < 0n) throw Error('The Sync Point would place the clip before timeline sample zero. Move the Pro Tools cursor later.');
   const sampleCount = fillLength > 0n
     ? Math.min(availableEnd - startFrame, Number(fillLength > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : fillLength))
     : availableEnd - startFrame;
@@ -341,17 +363,17 @@ async function spot(args = process.argv.slice(2)) {
         throw Error('Could not authorize the Pro Tools Spot connection.');
       }
     }
-    const ownSelection = {start:before.position, end:String(BigInt(before.position) + BigInt(sampleCount)),
-      originalEnd:before.selectionEnd};
+    const ownSelection = {start:placementPosition, end:String(BigInt(placementPosition) + BigInt(sampleCount)),
+      originalEnd:before.selectionEnd, ...((sequence || effectiveSyncOffset) ? {anchorStart:before.position} : {})};
     const importedIds = new Set();
     for (const [index, source] of sources.entries()) {
-      const current = await target(placedChannels ? ownSelection : undefined);
+      if (legacy) await verifyMedia(source, identities[index]);
+      const current = await target(placedChannels ? ownSelection : previousSelection);
       if (current.token !== before.token) throw Error('The Pro Tools target changed during channel placement.');
       if (legacy) {
         // SMSt is a signed offset from the current insertion. Compensate only
         // for the exact cursor/selection transition caused by our previous Spot.
-        const offset = String(BigInt(before.position) - BigInt(current.selectionStart));
-        await verifyMedia(source, identities[index]);
+        const offset = String(BigInt(placementPosition) - BigInt(current.selectionStart));
         reportProgress('place', `Placing channel ${index + 1}/${sources.length} in Pro Tools…`, placedChannels, sources.length, 'channels');
         importStarted = true;
         const nativeArgs = [source, String(stopFrame), String(authorization.pid), offset];
@@ -370,16 +392,16 @@ async function spot(args = process.argv.slice(2)) {
         }
         importedIds.add(clips[0]);
         clips = await regionClips(files, clips, source);
-        if ((await target(placedChannels ? ownSelection : undefined)).token !== before.token) {
+        if ((await target(placedChannels ? ownSelection : previousSelection)).token !== before.token) {
           throw Error('The Pro Tools target changed during import.');
         }
         await call(124, {src_clips:clips, dst_track_id:before.track,
-          dst_location_data:{location_type:'SLType_Start', location:{time_type:'TLType_Samples', location:before.position}}});
+          dst_location_data:{location_type:'SLType_Start', location:{time_type:'TLType_Samples', location:placementPosition}}});
       }
       placedChannels++;
       reportProgress('place', `Confirmed ${placedChannels}/${sources.length} channels.`, placedChannels, sources.length, 'channels');
     }
-    return {message:`Placed ${placedChannels} channels on ${before.name} at sample ${before.position}, in source order.`,
+    return {message:`Placed ${placedChannels} channels on ${before.name} at sample ${placementPosition}, in source order.`,
       retryable:false};
   }
   if (legacy) {
@@ -399,13 +421,15 @@ async function spot(args = process.argv.slice(2)) {
     }
     // Consent can take time. Re-read the session, selected track and cursor after the prompt.
     reportProgress('place', 'Rechecking the Pro Tools session and target…');
-    if ((await target()).token !== before.token) throw Error('The Pro Tools target changed. Refresh the target before placing.');
     // The legacy Apple Event references this persistent WAV; it does not promise an independent copy.
     await verifyMedia(source, identity);
+    const current = await target(previousSelection);
+    if (current.token !== before.token) throw Error('The Pro Tools target changed. Refresh the target before placing.');
     reportProgress('place', 'Waiting for Pro Tools to place the clip…');
     importStarted = true;
     const nativeArgs = [source, String(stopFrame), String(authorization.pid)];
-    if (startFrame) nativeArgs.push('0', String(startFrame));
+    if (sequence || startFrame || effectiveSyncOffset) nativeArgs.push(String(BigInt(placementPosition) - BigInt(current.selectionStart)));
+    if (startFrame) nativeArgs.push(String(startFrame));
     const result = JSON.parse(execFileSync(legacyHelper, nativeArgs, options));
     if (result.message && !result.error) reportProgress('place', 'Pro Tools confirmed the clip.', 1, 1, 'channels');
     return result;
@@ -415,17 +439,17 @@ async function spot(args = process.argv.slice(2)) {
   const files = await verifiedImport(source, identity);
   let clips = files.flatMap(file => file.clip_id_list || []);
   clips = await regionClips(files, clips, wav);
-  const current = await target();
+  const current = await target(previousSelection);
   if (current.token !== before.token) {
     throw Error('The Pro Tools target changed during import.');
   }
   reportProgress('place', 'Waiting for Pro Tools to place the clip…');
   await call(124, {
     src_clips:clips, dst_track_id:before.track,
-    dst_location_data:{location_type:'SLType_Start', location:{time_type:'TLType_Samples', location:before.position}}
+    dst_location_data:{location_type:'SLType_Start', location:{time_type:'TLType_Samples', location:placementPosition}}
   });
   reportProgress('place', 'Pro Tools confirmed the clip.', 1, 1, 'channels');
-  return {message:'Placed on ' + before.name + ' at sample ' + before.position + '.'};
+  return {message:'Placed on ' + before.name + ' at sample ' + placementPosition + '.'};
 }
 function failure(error) {
   const suffix = importStarted ? ' Check the Pro Tools Clip List and timeline before preparing another transfer.' : '';

@@ -4,6 +4,7 @@ import plistlib
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 PACKAGER = runpy.run_path(str(Path(__file__).with_name("package-macos.py")))
@@ -70,6 +71,62 @@ class ApplicationIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "conflicts"):
             PACKAGER["update_app_identity"](app, {"version": VERSION})
         self.assertTrue((app / "Contents" / "MacOS" / "Slip Sound Beta").is_file())
+
+    def test_publishes_unpacked_native_files_under_the_final_archive_name(self):
+        app = self.fixture(NAME)
+        resources = app / "Contents" / "Resources"
+        old = resources / "app.asar.unpacked"
+        old.mkdir()
+        (old / "obsolete.node").write_bytes(b"old native")
+        repo = self.root / "repository"
+        (repo / "resources").mkdir(parents=True)
+        package = {"productName": NAME, "version": VERSION, "dependencies": {}}
+        (repo / "package.json").write_text(json.dumps(package))
+        compiled = self.root / "compiled"
+        compiled.mkdir()
+        for name in ("main/index.js", "main/catalogQuery.js", "main/similarityWorker.js", "preload/index.js", "renderer/index.html"):
+            asset = compiled / name
+            asset.parent.mkdir(parents=True, exist_ok=True)
+            asset.write_text("// fixture")
+
+        def pack(command, **kwargs):
+            self.assertEqual(command[-2:], ["--unpack", "**/*.{node,dylib,so,dll}"])
+            archive = Path(command[3])
+            archive.write_bytes(b"new archive")
+            native = Path(str(archive) + ".unpacked")
+            native.mkdir()
+            (native / "runtime.node").write_bytes(b"new native")
+
+        function = PACKAGER["pack_application"]
+        with patch.dict(function.__globals__, {"ROOT": repo, "copy_dependencies": lambda *args: None}):
+            with patch("subprocess.run", side_effect=pack):
+                function(app, compiled)
+        self.assertEqual((resources / "app.asar").read_bytes(), b"new archive")
+        self.assertEqual((old / "runtime.node").read_bytes(), b"new native")
+        self.assertFalse((old / "obsolete.node").exists())
+        self.assertFalse((resources / "app.asar.partial.unpacked").exists())
+
+    def test_refuses_a_missing_worker_before_modifying_the_existing_application(self):
+        app = self.fixture()
+        compiled = self.root / "incomplete"
+        for name in ("main/index.js", "main/catalogQuery.js", "preload/index.js", "renderer/index.html"):
+            asset = compiled / name
+            asset.parent.mkdir(parents=True, exist_ok=True)
+            asset.write_text("// fixture")
+        with patch("subprocess.run") as run:
+            with self.assertRaisesRegex(RuntimeError, "main/similarityWorker.js"):
+                PACKAGER["pack_application"](app, compiled)
+        run.assert_not_called()
+        self.assertTrue((app / "Contents" / "MacOS" / "Slip Sound Beta").is_file())
+        self.assertEqual((app / "Contents" / "Resources" / "app.asar").read_bytes(), b"existing archive")
+        self.assertFalse((app / "Contents" / "Resources" / "app.asar.partial").exists())
+
+    def test_rejects_native_libraries_requiring_newer_than_monterey(self):
+        with patch("subprocess.run") as run:
+            with patch("subprocess.check_output", return_value="Load command 0\n cmd LC_BUILD_VERSION\n minos 13.0\n"):
+                with self.assertRaisesRegex(RuntimeError, "newer than Monterey"):
+                    PACKAGER["verify_monterey_binary"](Path("runtime.node"))
+        run.assert_called_once_with(["lipo", "runtime.node", "-verify_arch", "x86_64"], check=True)
 
 
 if __name__ == "__main__":

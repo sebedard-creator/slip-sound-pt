@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { readCatalogMedia } from './mediaMetadata'
@@ -23,12 +24,24 @@ export interface SplitAudioSource {
 const cache = new Map<string, SplitAudioSource>()
 const candidate = /^(.*)\.(L|R|C|LFE|Ls|Rs)\.(wav|bwf)$/i
 
+export function audioFileKey(info: BigIntStats): string {
+  return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+}
+
+function audioFileStamp(path: string, device: string | bigint, key: string): string {
+  return `${path}:${device}:${key}`
+}
+
+export function indexedAudioFileVersion(path: string, device: string, key: string): string {
+  return createHash('sha256').update(audioFileStamp(path, device, key)).digest('hex')
+}
+
 async function stamps(paths: string[]): Promise<string> {
   const values = await Promise.all(
     paths.map(async (path) => {
       const info = await lstat(path, { bigint: true })
       if (!info.isFile() || info.isSymbolicLink()) throw new Error('Audio source is unavailable')
-      return `${path}:${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+      return audioFileStamp(path, info.dev, audioFileKey(info))
     })
   )
   return createHash('sha256').update(values.join('\n')).digest('hex')

@@ -5,28 +5,14 @@ import { folderRange } from '../shared/folders'
 import { ftsQuery } from '../shared/searchQuery'
 export { ftsQuery } from '../shared/searchQuery'
 
-import type { MediaMetadata } from '../shared/catalog'
+import type { CatalogCounts, CatalogSoundRow, MediaMetadata } from '../shared/catalog'
 import { CATALOG_METADATA_VERSION, EMBEDDED_CATEGORY_VERSION, searchableMetadata } from './mediaMetadata'
 import type { SplitAudioSource } from './audioSource'
 
 export const DB_FILENAME = 'slip-sound.db'
 
-export interface SoundRow {
-  id: number
-  path: string
-  filename: string
-  popularity: number
-  duration: number | null
-  channels: number | null
-  sample_rate: number | null
-  filesize: number | null
-  category: string
-  subcategory: string | null
-  confidence: number
-  matched_terms: string[]
-  category_manual: boolean
+export interface SoundRow extends CatalogSoundRow {
   metadata?: MediaMetadata
-  missing?: boolean
 }
 
 const BASE_SCHEMA = `
@@ -69,7 +55,7 @@ const FTS_COLUMNS = ['filename', 'category', 'subcategory', 'folder', 'metadata_
 const FTS_TOKENIZER = 'unicode61 remove_diacritics 2'
 const FTS_PREFIXES = "prefix = '2 3'"
 const SORT_METADATA = {
-  sort_description: '$.bwf.description',
+  sort_description: '$.description',
   sort_library: '$.library',
   sort_source: '$.source'
 } as const
@@ -163,7 +149,8 @@ function migrateIfNeeded(db: DatabaseSync, root: string): void {
     scan_token: 'TEXT',
     popularity: 'INTEGER NOT NULL DEFAULT 0 CHECK (popularity >= 0)',
     missing: 'INTEGER NOT NULL DEFAULT 0',
-    catalog_version: 'INTEGER NOT NULL DEFAULT 0'
+    catalog_version: 'INTEGER NOT NULL DEFAULT 0',
+    sync_point_sample: 'INTEGER CHECK(sync_point_sample >= 0)'
   })) {
     if (!columnNames.has(name)) db.exec(`ALTER TABLE sounds ADD COLUMN ${name} ${type}`)
   }
@@ -173,17 +160,23 @@ function migrateIfNeeded(db: DatabaseSync, root: string): void {
     if (!columnNames.has(name)) db.exec(`ALTER TABLE sounds ADD COLUMN ${name} TEXT`)
   }
   const projection = Object.entries(SORT_METADATA)
-    .map(
-      ([name, path]) =>
-        `${name} = NULLIF(json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '${path}'), '')`
-    )
+    .map(([name, path]) => {
+      const json = 'CASE WHEN json_valid(metadata_json) THEN metadata_json END'
+      const value = `json_extract(${json}, '${path}')`
+      const description = name === 'sort_description'
+        ? `COALESCE(${value}, json_extract(${json}, '$.bwf.description'))` : value
+      return `${name} = NULLIF(${description}, '')`
+    })
     .join(', ')
   if (backfillSorts) db.exec(`UPDATE sounds SET ${projection}`)
-  db.exec(`CREATE TRIGGER IF NOT EXISTS sounds_sort_ai AFTER INSERT ON sounds BEGIN
-      UPDATE sounds SET ${projection} WHERE id = new.id; END;
-    CREATE TRIGGER IF NOT EXISTS sounds_sort_au AFTER UPDATE OF metadata_json ON sounds
-    WHEN old.metadata_json IS NOT new.metadata_json BEGIN
-      UPDATE sounds SET ${projection} WHERE id = new.id; END;`)
+  for (const [name, event] of [
+    ['sounds_sort_ai', 'AFTER INSERT ON sounds'],
+    ['sounds_sort_au', 'AFTER UPDATE OF metadata_json ON sounds WHEN old.metadata_json IS NOT new.metadata_json']
+  ]) {
+    const sql = `CREATE TRIGGER ${name} ${event} BEGIN UPDATE sounds SET ${projection} WHERE id = new.id; END`
+    const current = db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?").get(name)?.sql
+    if (current !== sql) db.exec(`DROP TRIGGER IF EXISTS ${name}; ${sql}`)
+  }
   // These cover both directions with stable filename ties. NULLS LAST uses the
   // index directly instead of sorting an IS NULL expression for every row.
   for (const [name, column] of Object.entries(SORT_INDEX_COLUMNS)) {
@@ -308,6 +301,7 @@ export function insertSounds(db: DatabaseSync, rows: InsertableSound[]): void {
      ON CONFLICT(path) DO UPDATE SET
        filename = CASE WHEN EXISTS(SELECT 1 FROM sound_groups WHERE primary_path = sounds.path) THEN sounds.filename ELSE excluded.filename END,
        folder = excluded.folder,
+       sync_point_sample = CASE WHEN sounds.file_key = excluded.file_key AND sounds.sample_rate = excluded.sample_rate THEN sounds.sync_point_sample ELSE NULL END,
        duration = excluded.duration,
        channels = CASE WHEN EXISTS(SELECT 1 FROM sound_groups WHERE primary_path = sounds.path) THEN sounds.channels ELSE excluded.channels END,
        sample_rate = excluded.sample_rate,
@@ -324,7 +318,8 @@ export function insertSounds(db: DatabaseSync, rows: InsertableSound[]): void {
   const originalGroup = db.prepare(
     'UPDATE sound_groups SET original_filename = ?, original_filesize = ?, original_channels = ? WHERE primary_path = ?'
   )
-  db.exec('BEGIN')
+  const ownTransaction = !db.isTransaction
+  if (ownTransaction) db.exec('BEGIN')
   try {
     for (const row of rows) {
       stmt.run(
@@ -352,9 +347,9 @@ export function insertSounds(db: DatabaseSync, rows: InsertableSound[]): void {
       if (/\.L\.(wav|bwf)$/i.test(row.path))
         originalGroup.run(row.filename, row.filesize ?? 0, row.channels ?? 1, row.path)
     }
-    db.exec('COMMIT')
+    if (ownTransaction) db.exec('COMMIT')
   } catch (err) {
-    db.exec('ROLLBACK')
+    if (ownTransaction) db.exec('ROLLBACK')
     throw err
   }
 }
@@ -388,6 +383,8 @@ export interface SearchParams {
   availableOnly?: boolean
   sortBy?: SortColumn
   sortDir?: SortDir
+  // A stable seed overrides column ordering across every result page.
+  shuffleSeed?: number
   limit?: number
   offset?: number
 }
@@ -406,7 +403,7 @@ const SORT_COLUMN_SQL: Record<SortColumn, string> = {
   filesize: 's.filesize'
 }
 
-function buildOrderByClause(sortBy: SortColumn | undefined, sortDir: SortDir | undefined): string {
+export function buildOrderByClause(sortBy: SortColumn | undefined, sortDir: SortDir | undefined): string {
   if (!sortBy) return ''
   const col = Object.hasOwn(SORT_COLUMN_SQL, sortBy) ? SORT_COLUMN_SQL[sortBy] : undefined
   if (!col) return ''
@@ -419,7 +416,9 @@ function buildOrderByClause(sortBy: SortColumn | undefined, sortDir: SortDir | u
   return ` ORDER BY ${col} ${dir} NULLS LAST, s.filename COLLATE NOCASE ASC, s.id ASC`
 }
 
-export function orderedMetadataSelection(db: DatabaseSync, ids: number[], sortBy?: string, sortDir?: string): Iterable<{ id: number; path: string; filename: string }> {
+type SelectedSound = { id: number; path: string; filename: string; channels: number | null; missing: number }
+export function orderedSoundSelection(db: DatabaseSync, ids: number[], sortBy?: string, sortDir?: string, shuffleSeed?: number, preserveOrder = false): Iterable<SelectedSound> {
+  if (typeof preserveOrder !== 'boolean') throw new Error('Invalid selected-sound order.')
   if (!Array.isArray(ids) || ids.length < 2 || ids.length > 2000000 ||
     ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('Select at least two library sounds.')
   db.exec('CREATE TEMP TABLE IF NOT EXISTS metadata_selection(id INTEGER PRIMARY KEY); DELETE FROM metadata_selection; BEGIN')
@@ -431,9 +430,22 @@ export function orderedMetadataSelection(db: DatabaseSync, ids: number[], sortBy
   const count = db.prepare(`SELECT count(*) AS n FROM metadata_selection b JOIN sounds s ON s.id=b.id
     WHERE NOT EXISTS(SELECT 1 FROM sound_members WHERE path=s.path)`).get()!.n
   if (count !== new Set(ids).size) throw new Error('The selected sounds changed. Select the logical library results again.')
-  const order = buildOrderByClause(sortBy as SortColumn, sortDir as SortDir) || buildOrderByClause('filename', 'asc')
-  return db.prepare(`SELECT s.id,s.path,s.filename FROM metadata_selection b JOIN sounds s ON s.id=b.id${order}`)
-    .iterate() as unknown as Iterable<{ id: number; path: string; filename: string }>
+  if (preserveOrder) {
+    const selected = db.prepare('SELECT id,path,filename,channels,missing FROM sounds WHERE id=?')
+    return (function* (): IterableIterator<SelectedSound> {
+      for (const id of new Set(ids)) {
+        const row = selected.get(id) as SelectedSound | undefined
+        if (!row) throw new Error('The selected sounds changed. Select the sounds again.')
+        yield row
+      }
+    })()
+  }
+  if (shuffleSeed !== undefined) registerShuffleFunction(db, shuffleSeed)
+  const order = shuffleSeed === undefined
+    ? buildOrderByClause(sortBy as SortColumn, sortDir as SortDir) || buildOrderByClause('filename', 'asc')
+    : ' ORDER BY search_shuffle_rank(s.id, ?), s.id'
+  return db.prepare(`SELECT s.id,s.path,s.filename,s.channels,s.missing FROM metadata_selection b JOIN sounds s ON s.id=b.id${order}`)
+    .iterate(...(shuffleSeed === undefined ? [] : [shuffleSeed])) as unknown as Iterable<{ id: number; path: string; filename: string; channels: number | null; missing: number }>
 }
 
 export function renameCatalogMetadataPaths(db: DatabaseSync, mappings: { id: number; from: string; to: string }[]): void {
@@ -480,9 +492,10 @@ interface SoundRowRaw {
   category_manual: number
   metadata_json?: string | null
   missing?: number
+  sync_point_sample?: number | null
 }
 
-function parseRow({ metadata_json, ...row }: SoundRowRaw): SoundRow {
+function parseRow({ metadata_json, sync_point_sample, ...row }: SoundRowRaw): SoundRow {
   let matchedTerms: string[] = []
   if (row.matched_terms) {
     try {
@@ -493,6 +506,8 @@ function parseRow({ metadata_json, ...row }: SoundRowRaw): SoundRow {
   }
   return {
     ...row,
+    ...(sync_point_sample != null && Number.isSafeInteger(row.sample_rate) && row.sample_rate! > 0 && Number.isSafeInteger(sync_point_sample) && sync_point_sample >= 0
+      ? { syncPoint: { sample: sync_point_sample, sampleRate: row.sample_rate! } } : {}),
     matched_terms: matchedTerms,
     category_manual: row.category_manual === 1,
     metadata: metadata_json ? (JSON.parse(metadata_json) as MediaMetadata) : undefined,
@@ -504,7 +519,7 @@ export function getSoundByPath(db: DatabaseSync, path: string): SoundRow | null 
   const row = db
     .prepare(
       `SELECT id, filename, path, duration, channels, sample_rate, filesize, popularity,
-              category, subcategory, confidence, matched_terms, category_manual, metadata_json, missing
+              category, subcategory, confidence, matched_terms, category_manual, metadata_json, missing, sync_point_sample
        FROM sounds WHERE path = COALESCE((SELECT primary_path FROM sound_members WHERE path = ?), ?)`
     )
     .get(path, path) as SoundRowRaw | undefined
@@ -602,7 +617,7 @@ export function clearCategories(db: DatabaseSync, paths: string[]): void {
 }
 
 const statements = new WeakMap<DatabaseSync, Map<string, ReturnType<DatabaseSync['prepare']>>>()
-function statement(db: DatabaseSync, sql: string) {
+function statement(db: DatabaseSync, sql: string): ReturnType<DatabaseSync['prepare']> {
   let cache = statements.get(db)
   if (!cache) {
     cache = new Map()
@@ -656,14 +671,24 @@ function soundFilters(
 
 const FTS_BROAD_THRESHOLD = 50_000
 const ftsMatches = new WeakMap<DatabaseSync, { version: string; match: string; count: number }>()
+const shuffledMatches = new WeakMap<DatabaseSync, { version: string; key: string }>()
+const shuffleFunctions = new WeakSet<DatabaseSync>()
+const temporaryChanges = new WeakMap<DatabaseSync, number>()
 export function invalidateSearchCache(db: DatabaseSync): void {
   ftsMatches.delete(db)
+  shuffledMatches.delete(db)
 }
 function dataVersion(db: DatabaseSync): string {
   return JSON.stringify([
     statement(db, 'PRAGMA data_version').get(),
-    statement(db, 'SELECT total_changes() AS n').get()
+    Number(statement(db, 'SELECT total_changes() AS n').get()!.n) - (temporaryChanges.get(db) ?? 0)
   ])
+}
+// Temporary query caches must not invalidate one another as they materialize IDs.
+function changeTemporary(db: DatabaseSync, sql: string, ...args: (string | number)[]): number {
+  const result = statement(db, sql).run(...args)
+  temporaryChanges.set(db, (temporaryChanges.get(db) ?? 0) + Number(result.changes))
+  return Number(result.changes)
 }
 function prepareFtsMatches(db: DatabaseSync, match: string): number {
   const current = dataVersion(db)
@@ -672,12 +697,8 @@ function prepareFtsMatches(db: DatabaseSync, match: string): number {
   if (cached?.version === current && cached.match === match) return cached.count
   db.exec('CREATE TEMP TABLE IF NOT EXISTS search_matches(id INTEGER PRIMARY KEY) WITHOUT ROWID')
   ftsMatches.delete(db)
-  db.exec('DELETE FROM temp.search_matches')
-  const result = statement(
-    db,
-    'INSERT INTO temp.search_matches SELECT rowid FROM sounds_fts WHERE sounds_fts MATCH ?'
-  ).run(match)
-  const count = Number(result.changes)
+  changeTemporary(db, 'DELETE FROM temp.search_matches')
+  const count = changeTemporary(db, 'INSERT INTO temp.search_matches SELECT rowid FROM sounds_fts WHERE sounds_fts MATCH ?', match)
   if (before === JSON.stringify(statement(db, 'PRAGMA data_version').get())) {
     ftsMatches.set(db, { version: dataVersion(db), match, count })
   }
@@ -745,23 +766,65 @@ function matchingSource(
 }
 
 const ROW_COLUMNS = `s.id, s.path, s.filename, s.duration, s.channels, s.sample_rate,
-  s.filesize, s.popularity, s.category, s.subcategory, s.confidence, s.matched_terms, s.category_manual`
+  s.filesize, s.popularity, s.category, s.subcategory, s.confidence, s.matched_terms, s.category_manual, s.sync_point_sample`
 export const MAX_SEARCH_PAGE = 1000
 function pageSize(value?: number): number {
   return Number.isSafeInteger(value) && value! > 0 ? Math.min(MAX_SEARCH_PAGE, value!) : 50
 }
+
+function registerShuffleFunction(db: DatabaseSync, seed: unknown): void {
+  if (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
+    throw new Error('Invalid shuffle seed')
+  if (!shuffleFunctions.has(db)) {
+    // An integer avalanche hash gives repeatable random ranks. Rebuilding after
+    // metadata/Popularity changes preserves relative order; ties use the row ID.
+    db.function('search_shuffle_rank', { deterministic: true }, (id, seed) => {
+      const value = Number(id)
+      let rank = (value >>> 0) ^ Math.imul(Math.floor(value / 0x100000000), 0x9e3779b1) ^ Number(seed)
+      rank = Math.imul(rank ^ (rank >>> 16), 0x7feb352d)
+      rank = Math.imul(rank ^ (rank >>> 15), 0x846ca68b)
+      return (rank ^ (rank >>> 16)) >>> 0
+    })
+    shuffleFunctions.add(db)
+  }
+}
+
+function prepareShuffledMatches(db: DatabaseSync, params: SearchParams): void {
+  const seed = params.shuffleSeed
+  registerShuffleFunction(db, seed)
+  const { sql, args, id } = matchingSource(db, params, true)
+  const key = JSON.stringify([ftsQuery(params.query), sql, args, seed])
+  const cached = shuffledMatches.get(db)
+  if (cached?.key === key && cached.version === dataVersion(db)) return
+  db.exec('CREATE TEMP TABLE IF NOT EXISTS search_shuffle(position INTEGER PRIMARY KEY, sound_id INTEGER NOT NULL)')
+  shuffledMatches.delete(db)
+  changeTemporary(db, 'DELETE FROM temp.search_shuffle')
+  const before = JSON.stringify(statement(db, 'PRAGMA data_version').get())
+  changeTemporary(db, `INSERT INTO temp.search_shuffle(sound_id)
+    SELECT ${id} FROM ${sql} ORDER BY search_shuffle_rank(${id}, ?), ${id}`, ...args, seed!)
+  if (before === JSON.stringify(statement(db, 'PRAGMA data_version').get()))
+    shuffledMatches.set(db, { key, version: dataVersion(db) })
+}
+
 function searchPage(db: DatabaseSync, params: SearchParams, tableOnly: boolean): SoundRow[] {
-  const { sql, args } = matchingSource(db, params)
   const offset = Number.isSafeInteger(params.offset) && params.offset! >= 0 ? params.offset! : 0
   const metadata = tableOnly
     ? `json_object('library', COALESCE(s.sort_library, ''), 'source', COALESCE(s.sort_source, ''),
-    'bwf', json_object('description', COALESCE(s.sort_description, ''))) AS metadata_json`
+    'description', COALESCE(s.sort_description, '')) AS metadata_json`
     : 's.metadata_json'
-  const rows = statement(
-    db,
-    `SELECT ${ROW_COLUMNS}, ${metadata}, s.missing
-    FROM ${sql}${buildOrderByClause(params.sortBy, params.sortDir)} LIMIT ? OFFSET ?`
-  ).all(...args, pageSize(params.limit), offset) as unknown as SoundRowRaw[]
+  let rows: SoundRowRaw[]
+  if (params.shuffleSeed !== undefined) {
+    prepareShuffledMatches(db, params)
+    rows = statement(db, `SELECT ${ROW_COLUMNS}, ${metadata}, s.missing
+      FROM temp.search_shuffle r CROSS JOIN sounds s ON s.id = r.sound_id
+      WHERE r.position > ? ORDER BY r.position LIMIT ?`)
+      .all(offset, pageSize(params.limit)) as unknown as SoundRowRaw[]
+  } else {
+    const { sql, args } = matchingSource(db, params)
+    rows = statement(db, `SELECT ${ROW_COLUMNS}, ${metadata}, s.missing
+      FROM ${sql}${buildOrderByClause(params.sortBy, params.sortDir)} LIMIT ? OFFSET ?`)
+      .all(...args, pageSize(params.limit), offset) as unknown as SoundRowRaw[]
+  }
   return rows.map(parseRow)
 }
 
@@ -811,6 +874,16 @@ export function countMatchingSounds(db: DatabaseSync, params: SearchParams): num
       ...filters.args
     ) as { n: number }
   ).n
+}
+
+export function catalogCounts(db: DatabaseSync): CatalogCounts {
+  // One consistent snapshot: split members are physical files, while only their
+  // primary row counts as a sound. Availability is separate from scan success.
+  return db.prepare(`SELECT count(*) AS physicalFiles,
+    count(CASE WHEN m.path IS NULL THEN 1 END) AS sounds,
+    count(CASE WHEN coalesce(s.missing,0)=0 THEN 1 END) AS availablePhysicalFiles,
+    count(CASE WHEN m.path IS NULL AND coalesce(s.missing,0)=0 THEN 1 END) AS availableSounds
+    FROM sounds s LEFT JOIN sound_members m ON m.path=s.path`).get() as unknown as CatalogCounts
 }
 
 export function countSounds(db: DatabaseSync): number {
@@ -914,7 +987,8 @@ export function reconcileSplitSources(db: DatabaseSync, groups: SplitAudioSource
   const removed = old.filter((row) => versions.get(String(row.primary_path)) !== row.version)
   const changed = groups.filter((group) => previous.get(group.primary) !== group.version)
   if (!removed.length && !changed.length) return
-  db.exec('BEGIN')
+  const ownTransaction = !db.isTransaction
+  if (ownTransaction) db.exec('BEGIN')
   try {
     const restore =
       db.prepare(`UPDATE sounds SET channels = (SELECT original_channels FROM sound_groups WHERE primary_path = sounds.path),
@@ -944,9 +1018,9 @@ export function reconcileSplitSources(db: DatabaseSync, groups: SplitAudioSource
       display.run(group.channels, group.filename, group.filesize, group.primary)
       for (const path of group.paths.slice(1)) member.run(path, group.primary)
     }
-    db.exec('COMMIT')
+    if (ownTransaction) db.exec('COMMIT')
   } catch (error) {
-    db.exec('ROLLBACK')
+    if (ownTransaction) db.exec('ROLLBACK')
     throw error
   }
 }

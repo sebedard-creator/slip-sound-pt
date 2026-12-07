@@ -23,6 +23,7 @@ export function Switch(rawProps: SwitchProps): JSX.Element {
       <button
         id={props.id}
         type="button"
+        disabled={props.disabled}
         role="switch"
         aria-checked={props.checked}
         onClick={() => props.onChange?.(!props.checked)}

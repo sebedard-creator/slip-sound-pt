@@ -102,7 +102,7 @@ function decodedFormat(header: Buffer): { channels: number; sampleRate: number }
   throw new Error('Unsupported preview channel count or sample rate')
 }
 
-async function previewInfo(path: string, signal?: AbortSignal): Promise<PreviewAudioInfo> {
+export async function previewInfo(path: string, signal?: AbortSignal): Promise<PreviewAudioInfo> {
   signal?.throwIfAborted()
   const version = await fileVersion(path)
   const cached = metadataCache.get(path)

@@ -163,6 +163,8 @@ export interface BatchMetadataSelection {
   ids: number[]
   sortBy?: string
   sortDir?: string
+  shuffleSeed?: number
+  preserveSelectionOrder?: boolean
 }
 export interface BatchMetadataPage {
   rows: BatchMetadataRow[]

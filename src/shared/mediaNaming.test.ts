@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import { mediaFilename, mediaNameFields } from './mediaNaming'
+import { editableMetadata } from './metadataEditing'
+import { mediaDescription } from './catalog'
 
 const id = '123456abcdef'
 
 describe('generated media filenames', () => {
+  it('shares the canonical Description with editing and naming, including intentional clears and old catalogs', () => {
+    const bwf = { description: 'Physical BWF text' }
+    for (const metadata of [{ description: 'Soundminer text', bwf }, { description: '', bwf }, { bwf }]) {
+      const expected = metadata.description ?? bwf.description
+      expect(mediaDescription(metadata)).toBe(expected)
+      expect(editableMetadata(metadata).description).toBe(expected)
+      expect(mediaNameFields({ filename: 'original.wav', metadata }).description).toBe(expected)
+    }
+  })
+
   it('displays embedded fields in the requested order, followed by a fixed-width unique ID', () => {
     const fields = mediaNameFields({
       filename: 'old.wav',

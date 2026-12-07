@@ -3,6 +3,7 @@ import { lstat, mkdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ProToolsTransfer } from '../shared/proTools'
+import type { WebMediaOrigin } from '../shared/webSounds'
 
 export const TRANSFER_REGISTRY = 'transfers.sqlite'
 
@@ -13,6 +14,9 @@ export type TransferMetadata = {
   renderedIdentities: { bytes: number; sha256: string }[]
   varispeed: number
   sumToMono: boolean
+  clipGainDb?: number
+  padLfe?: boolean
+  origin?: WebMediaOrigin
   renderMode: 'copy' | 'convert'
 }
 

@@ -1,10 +1,10 @@
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort } from 'node:worker_threads'
-import { countMatchingSounds, getCategoryFacets, invalidateSearchCache, openDatabase, searchTablePage, searchSelectionPage, type SearchParams } from './db'
+import { catalogCounts, countMatchingSounds, getCategoryFacets, invalidateSearchCache, openDatabase, searchTablePage, searchSelectionPage, type SearchParams } from './db'
 
 export type CatalogQuery =
   | { kind: 'page' | 'count'; params: SearchParams }
-  | { kind: 'facets' }
+  | { kind: 'facets' | 'totals' }
   | { kind: 'selection'; params: SearchParams; afterId: number }
   | { kind: 'prepare'; folder: string }
 
@@ -38,7 +38,7 @@ parentPort?.on('message', ({ id, filename, query }: { id: number; filename: stri
     db.exec('BEGIN'); transaction = true
     const nextVersion = JSON.stringify(db.prepare('PRAGMA data_version').get())
     if (nextVersion !== version) { summaries.clear(); version = nextVersion }
-    const cacheKey = query.kind === 'count' || query.kind === 'facets' ? JSON.stringify(query) : undefined
+    const cacheKey = query.kind === 'count' || query.kind === 'facets' || query.kind === 'totals' ? JSON.stringify(query) : undefined
     let value = cacheKey ? summaries.get(cacheKey) : undefined
     if (value === undefined) {
       switch (query.kind) {
@@ -46,6 +46,7 @@ parentPort?.on('message', ({ id, filename, query }: { id: number; filename: stri
         case 'selection': value = searchSelectionPage(db, query.params, query.afterId); break
         case 'count': value = countMatchingSounds(db, query.params); break
         case 'facets': value = getCategoryFacets(db); break
+        case 'totals': value = catalogCounts(db); break
       }
       if (cacheKey) {
         if (summaries.size >= 64) summaries.delete(summaries.keys().next().value!)

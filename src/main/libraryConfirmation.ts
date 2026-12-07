@@ -8,7 +8,7 @@ export async function confirmLibraryRemoval(
     type: 'warning',
     title: 'Remove Local Library',
     message: 'Remove this local library from the list?',
-    detail: `${folder}\n\nThe catalog is kept unless the checkbox is selected. Deleting the catalog permanently removes its indexed metadata and Popularity; rebuilding requires indexing the library again. Audio files are never deleted.`,
+    detail: `${folder}\n\nThe catalog is kept unless the checkbox is selected. Deleting the catalog permanently removes its indexed metadata, Popularity and saved similarity analysis. You can rebuild these indexes from the original audio files.`,
     checkboxLabel: 'Also permanently delete the catalog database',
     checkboxChecked: false,
     buttons: ['Cancel', 'Remove'],

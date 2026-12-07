@@ -3,6 +3,7 @@ import { For, JSX, Show, createEffect, createSignal, onCleanup } from 'solid-js'
 export interface MenuItem {
   id: string;
   label?: string;
+  title?: string;
   shortcut?: string;
   icon?: (props: { size?: number }) => JSX.Element;
   danger?: boolean;
@@ -18,6 +19,7 @@ export interface ContextMenuProps {
   onClose: () => void;
   items: MenuItem[];
   id?: string;
+  class?: string;
 }
 
 export function ContextMenu(props: ContextMenuProps): JSX.Element {
@@ -27,26 +29,45 @@ export function ContextMenu(props: ContextMenuProps): JSX.Element {
 
   createEffect(() => {
     if (!props.isOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
     setPos({ left: props.x, top: props.y });
-    requestAnimationFrame(() => {
-      if (!menu) return;
+    let disposed = false;
+    queueMicrotask(() => {
+      if (disposed || !menu?.isConnected || !props.isOpen) return;
       const r = menu.getBoundingClientRect();
       const left = props.x + r.width > window.innerWidth - 4 ? Math.max(4, props.x - r.width) : props.x;
       const top = props.y + r.height > window.innerHeight - 4 ? Math.max(4, props.y - r.height) : props.y;
       setPos({ left, top });
+      menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     });
     const onKey = (e: KeyboardEvent): void => {
       // The menu is on top, so it alone handles keys while open.
       e.stopImmediatePropagation();
-      if (e.key === 'Escape') props.onClose();
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        e.preventDefault();
+        props.onClose();
+      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        e.preventDefault();
+        const buttons = Array.from(menu?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+        if (!buttons.length) return;
+        const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const index = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1
+          : (current + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[index]?.focus();
+      }
     };
     window.addEventListener('keydown', onKey, true);
-    onCleanup(() => window.removeEventListener('keydown', onKey, true));
+    onCleanup(() => {
+      disposed = true;
+      window.removeEventListener('keydown', onKey, true);
+      if (previous?.isConnected) previous.focus();
+    });
   });
 
   return (
     <Show when={props.isOpen}>
       <div
+        id={props.id ? `${props.id}-overlay` : undefined}
         class="fixed inset-0 z-50"
         onMouseDown={(e) => {
           if (e.target === e.currentTarget) props.onClose();
@@ -58,8 +79,9 @@ export function ContextMenu(props: ContextMenuProps): JSX.Element {
       >
         <div
           id={props.id}
+          role="menu"
           ref={menu}
-          class="absolute z-50 min-w-60 max-w-80 bg-[var(--bg-panel)] border border-[var(--border-color)] rounded-[3px] p-1 text-md select-none"
+          class={`absolute z-50 min-w-60 max-w-80 bg-[var(--bg-panel)] border border-[var(--border-color)] rounded-[3px] p-1 text-md select-none ${props.class ?? ''}`}
           style={{
             left: `${pos().left}px`,
             top: `${pos().top}px`,
@@ -77,7 +99,9 @@ export function ContextMenu(props: ContextMenuProps): JSX.Element {
               return (
                 <button
                   type="button"
+                  role="menuitem"
                   id={item.id}
+                  title={item.title}
                   disabled={item.disabled}
                   onClick={() => {
                     props.onClose();

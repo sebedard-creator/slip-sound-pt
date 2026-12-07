@@ -1,22 +1,20 @@
 import { createSignal, onMount, onCleanup, Show } from 'solid-js'
 import type { JSX } from 'solid-js'
-import { FolderOpen, RefreshCw, X, Settings, Folder, FilterX } from 'lucide-solid'
+import { FolderOpen, X, Settings, Folder, FilterX } from 'lucide-solid'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import { IconButton } from '../ui/IconButton'
 import { Button } from '../ui/Button'
 
 export interface WorkstationMenuBarProps {
   navigation: JSX.Element
+  macros?: JSX.Element
   libraryVisible: boolean
   hasFolder: boolean
   sessionPath: string | null
   channels: string
-  reindexing: boolean
+  filtersDisabled?: boolean
   hasActiveFilters: boolean
   onOpenFolder: () => void
-  onReindex: () => void
-  onPrepareWaveforms: () => void
-  canPrepareWaveforms: boolean
   onCloseFolder: () => void
   onOpenSettings: () => void
   onClearFilters: () => void
@@ -79,29 +77,6 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
               id="menu-dropdown-file"
               class="absolute left-0 top-full mt-1 w-72 bg-[var(--bg-panel)] border border-[var(--border-color)] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans"
             >
-              <button
-                id="menu-item-reindex"
-                type="button"
-                disabled={!props.hasFolder || props.reindexing}
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[var(--accent-color)] hover:text-[var(--accent-text)] text-[var(--text-main)] text-left disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors"
-                onClick={() => runAction(props.onReindex)}
-              >
-                <div class="flex items-center gap-2">
-                  <RefreshCw size={13} class={props.reindexing ? 'animate-spin' : ''} />
-                  <span>Reindex Library</span>
-                </div>
-              </button>
-
-              <button
-                id="menu-item-prepare-waveforms"
-                type="button"
-                class="px-3 py-1.5 flex items-center gap-2 text-left hover:bg-[var(--accent-color)] hover:text-[var(--accent-text)] disabled:opacity-50 disabled:pointer-events-none"
-                disabled={!props.canPrepareWaveforms}
-                onClick={() => runAction(props.onPrepareWaveforms)}
-              >
-                <span>Prepare All Waveforms</span>
-              </button>
-
               <Show when={props.hasFolder}>
                 <button
                   id="menu-item-close-folder"
@@ -126,7 +101,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
               >
                 <div class="flex items-center gap-2">
                   <Settings size={13} />
-                  <span>Settings & MCP…</span>
+                  <span>Settings…</span>
                 </div>
               </button>
             </div>
@@ -153,13 +128,14 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
         {/* Main Integrated Workspace Controls */}
         <div
           id="menubar-controls-group"
-          class="flex items-center gap-2 min-w-20 overflow-x-auto whitespace-nowrap [&>*]:shrink-0"
+          class="flex items-center gap-1 shrink-0 overflow-x-auto whitespace-nowrap [&>*]:shrink-0"
         >
           <Show when={props.hasFolder}>
             {/* Channels Filter Segmented Control */}
             <SegmentedControl
               id="menubar-channels-control"
               value={props.channels}
+              disabled={props.filtersDisabled}
               onChange={props.onSetChannels}
               items={[
                 { id: '', label: 'All' },
@@ -177,7 +153,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
               size="xs"
               active={props.hasActiveFilters}
               onClick={props.onClearFilters}
-              disabled={!props.hasActiveFilters}
+              disabled={!props.hasActiveFilters || props.filtersDisabled}
               tooltip={props.hasActiveFilters ? 'Clear all filters' : 'No active filters'}
             >
               <FilterX size={12} />
@@ -197,6 +173,7 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
             </Button>
           </Show>
         </div>
+        {props.macros}
       </Show>
 
       {/* Keep blank toolbar space outside the interactive, scrollable controls. */}

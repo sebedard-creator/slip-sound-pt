@@ -75,8 +75,15 @@ async function scan(file: FileHandle): Promise<Wave> {
   const declaredSize = head.readUInt32LE(4)
   // A legacy RIFF convention stores the total file size instead of size - 8.
   // Accept that exact discrepancy only; every chunk must still fit completely.
-  // The writer emits the standard size on Save. Other oversized/truncated RIFFs fail.
-  let end = rf64 || declaredSize === size ? size : declaredSize + 8
+  // Metadata changes emit the standard size. Payload bounds remain strict below.
+  let missingDeclaredPad = false
+  const containerEnd = (value: number): number => {
+    if (!Number.isSafeInteger(value) || value > size + 1) throw new Error('Invalid WAV chunk boundaries.')
+    // Some headers count the absent final pad. Confirm this allowance after scanning.
+    if (value === size + 1) { missingDeclaredPad = true; return size }
+    return value
+  }
+  let end = containerEnd(rf64 || declaredSize === size ? size : declaredSize + 8)
   let dataSize: number | undefined
   const large = new Map<string, number[]>()
   const chunks: Chunk[] = []
@@ -91,12 +98,16 @@ async function scan(file: FileHandle): Promise<Wave> {
       if (extended === undefined) throw new Error('Missing RF64 chunk size.')
       length = extended
     }
-    const next = offset + 8 + length + (length % 2)
-    if (!Number.isSafeInteger(next) || next > end) throw new Error('Invalid WAV chunk size.')
+    const payloadEnd = offset + 8 + length
+    const paddedEnd = payloadEnd + (length % 2)
+    if (!Number.isSafeInteger(paddedEnd) || payloadEnd > end) throw new Error('Invalid WAV chunk size.')
+    // Some writers omit only the final alignment byte. Its complete payload is
+    // unambiguous at the RIFF boundary; never borrow a missing payload byte from a trailer.
+    const next = payloadEnd === end ? payloadEnd : paddedEnd
     if (id === 'ds64' && rf64) {
       if (chunks.length || length < 28 || length > MAX_TAG) throw new Error('Invalid RF64 header.')
       const bytes = await read(file, length, offset + 8)
-      end = Number(bytes.readBigUInt64LE(0)) + 8
+      end = containerEnd(Number(bytes.readBigUInt64LE(0)) + 8)
       dataSize = Number(bytes.readBigUInt64LE(8))
       const count = bytes.readUInt32LE(24)
       if (
@@ -119,6 +130,9 @@ async function scan(file: FileHandle): Promise<Wave> {
     chunks.push({ id, offset, length, end: next })
     offset = next
   }
+  const final = chunks.at(-1)
+  if (missingDeclaredPad && (!final || final.length % 2 !== 1 || final.offset + 8 + final.length !== end))
+    throw new Error('Invalid WAV chunk size.')
   if (
     end > size ||
     (rf64 && chunks[0]?.id !== 'ds64') ||
@@ -226,8 +240,8 @@ async function replacements(
       (node as Element).localName.toLowerCase() === 'slipsound_empty_fields'
     )
       for (const name of (node.textContent ?? '').split(','))
-        if (['library', 'source', 'category'].includes(name)) empty.add(name)
-  for (const name of ['library', 'source', 'category'] as const)
+        if (['description', 'library', 'source', 'category'].includes(name)) empty.add(name)
+  for (const name of ['description', 'library', 'source', 'category'] as const)
     if (!oldSmed || changed.has(name)) {
       if (fields[name]) empty.delete(name)
       else empty.add(name)
@@ -310,6 +324,7 @@ export async function writeWaveMetadata(
     output = await open(destination, 'r+')
     const wave = await scan(input)
     const tags = await replacements(input, wave, fields, source)
+    const edited = tags.size > 0
     const rewriteInfo = tags.has('INFO')
     const originalAudio = createHash('sha256')
     const header = await read(input, 12, 0)
@@ -329,14 +344,16 @@ export async function writeWaveMetadata(
         position += tag.length
         tags.delete(id)
       } else if (id !== 'INFO' || !rewriteInfo) {
-        position = await copyRange(
-          input,
-          output,
-          entry.offset,
-          entry.end,
-          position,
-          entry.id === 'data' ? originalAudio : undefined
-        )
+        if (entry.id === 'data') {
+          // Audio identity covers samples, not the RIFF header or alignment padding.
+          position = await copyRange(input, output, entry.offset, entry.offset + 8, position)
+          position = await copyRange(input, output, entry.offset + 8, entry.offset + 8 + entry.length, position, originalAudio)
+          position = await copyRange(input, output, entry.offset + 8 + entry.length, entry.end, position)
+        } else position = await copyRange(input, output, entry.offset, entry.end, position)
+        if (edited && entry.length % 2 && entry.end === entry.offset + 8 + entry.length) {
+          await write(output, Buffer.alloc(1), position)
+          position++
+        }
       }
     }
     for (const tag of tags.values()) {
@@ -345,11 +362,11 @@ export async function writeWaveMetadata(
     }
     const riffEnd = position
     const finalSize = await copyRange(input, output, wave.end, wave.size, position)
-    if (wave.rf64) {
+    if (edited && wave.rf64) {
       const size = Buffer.alloc(8)
       size.writeBigUInt64LE(BigInt(riffEnd - 8))
       await write(output, size, 20)
-    } else {
+    } else if (edited) {
       if (riffEnd - 8 > 0xffffffff) throw new Error('The edited file exceeds the RIFF size limit.')
       header.writeUInt32LE(riffEnd - 8, 4)
       await write(output, header, 0)
@@ -361,7 +378,7 @@ export async function writeWaveMetadata(
       const result = await scan(check)
       const audio = result.chunks.find((chunk) => chunk.id === 'data')!
       const actualAudio = createHash('sha256')
-      await copyRange(check, undefined, audio.offset, audio.end, 0, actualAudio)
+      await copyRange(check, undefined, audio.offset + 8, audio.offset + 8 + audio.length, 0, actualAudio)
       if (actualAudio.digest('hex') !== originalAudio.digest('hex'))
         throw new Error('Audio verification failed. The original has not been replaced.')
       const readBack = editableMetadata((await readCatalogMedia(destination, result.size)).metadata)

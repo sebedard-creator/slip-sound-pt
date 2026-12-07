@@ -4,7 +4,7 @@ import { constants } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import type { OpenCatalog } from './catalogs'
-import { getSoundByPath, orderedMetadataSelection } from './db'
+import { getSoundByPath, orderedSoundSelection } from './db'
 import {
   readMetadataSnapshot,
   recoverMetadataEdits,
@@ -166,7 +166,9 @@ export class MetadataBatch {
     catalog: OpenCatalog,
     ids: number[],
     sortBy?: string,
-    sortDir?: string
+    sortDir?: string,
+    shuffleSeed?: number,
+    preserveSelectionOrder = false
   ): Promise<BatchMetadataStatus> {
     this.check(catalog)
     if (new Set(ids).size < 2)
@@ -179,7 +181,7 @@ export class MetadataBatch {
         VALUES(?,?,?,?,?,?,?,?,?)`)
       this.db.exec('BEGIN')
       let ordinal = 0
-      for (const row of orderedMetadataSelection(catalog.db, ids, sortBy, sortDir)) {
+      for (const row of orderedSoundSelection(catalog.db, ids, sortBy, sortDir, shuffleSeed, preserveSelectionOrder)) {
         signal.throwIfAborted()
         let snapshot: MetadataSnapshot | undefined,
           error = ''

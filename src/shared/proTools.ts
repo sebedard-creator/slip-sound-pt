@@ -1,3 +1,7 @@
+import type { MediaNameFields } from './mediaNaming'
+import type { WebMediaOrigin } from './webSounds'
+import type { SourceSyncPoint } from './syncPoint'
+
 export const SESSION_SAMPLE_RATES = [44100, 48000, 88200, 96000, 176400, 192000] as const
 export const SESSION_BIT_DEPTHS = [16, 24, 32] as const
 
@@ -13,11 +17,18 @@ export interface TransferRegion {
 }
 
 export interface ProToolsTransferRequest {
+  // Backend-owned saved alignment point; excluded from the renderer's QuickSpotRequest.
+  syncPoint?: SourceSyncPoint
   sourcePath: string
   expectedChannels?: number
+  // Backend-only permission to adapt an actual 5.0 source for a 5.1 destination.
+  padLfe?: boolean
   varispeed?: number
+  clipGainDb?: number
   sumToMono?: boolean
   preserveHandles?: boolean
+  naming?: MediaNameFields
+  origin?: WebMediaOrigin
   profile: SessionAudioProfile
   region: TransferRegion | null
   // Placement prototype. A BWF reference is in output-rate samples since midnight.
@@ -26,10 +37,28 @@ export interface ProToolsTransferRequest {
 
 export type QuickSpotRequest = Pick<
   ProToolsTransferRequest,
-  'sourcePath' | 'region' | 'varispeed' | 'sumToMono' | 'preserveHandles'
->
+  'sourcePath' | 'region' | 'varispeed' | 'clipGainDb' | 'sumToMono' | 'preserveHandles'
+> & { webSoundId?: string }
+
+export type QuickSpotSequenceRequest = Pick<QuickSpotRequest,
+  'varispeed' | 'clipGainDb' | 'sumToMono' | 'preserveHandles'> & {
+  catalogFolder: string
+  selection: { id: number; path: string }[]
+  sortBy?: string
+  sortDir?: string
+  shuffleSeed?: number
+  preserveSelectionOrder?: boolean
+}
+
+// Internal handoff context: locations stay in exact session-rate samples.
+export interface ProToolsSequenceCursor {
+  position: string
+  previous?: { start: string; end: string }
+}
 
 export interface ProToolsTransfer {
+  // Per-invocation placement only; never persisted as part of rendered media identity.
+  syncOffsetFrames?: number
   id: string
   // Shared session registry directory; id identifies this transfer within its database.
   folder: string
@@ -59,6 +88,16 @@ export interface ProToolsTarget {
   token: string
 }
 
+export function needsProToolsLfePadding(sourceChannels: number | null | undefined, targetChannels: number, sumToMono = false): boolean {
+  return sourceChannels === 5 && targetChannels === 6 && !sumToMono
+}
+
+export function proToolsChannelsCompatible(sourceChannels: number | null | undefined, targetChannels: number, sumToMono = false): boolean {
+  const outputChannels = sumToMono ? 1 : sourceChannels
+  return outputChannels == null || targetChannels === 1 || outputChannels === targetChannels ||
+    needsProToolsLfePadding(sourceChannels, targetChannels, sumToMono)
+}
+
 // Timeline locations stay strings; only a validated relative length becomes a number.
 export function proToolsFillFrames(
   target: Pick<ProToolsTarget, 'position' | 'selectionEnd'>
@@ -78,6 +117,12 @@ export interface ProToolsPlacement {
   error?: string
   retryable: boolean
   cancelled?: boolean
+}
+
+export interface ProToolsSequencePlacement extends ProToolsPlacement {
+  completed: number
+  total: number
+  failedSourcePath?: string
 }
 
 export function isConfirmedPlacement(placement?: ProToolsPlacement): boolean {

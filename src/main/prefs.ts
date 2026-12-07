@@ -14,9 +14,11 @@ function load(): Prefs {
   const p = storePath()
   if (!existsSync(p)) return {}
   try {
-    return JSON.parse(readFileSync(p, 'utf-8'))
+    const prefs = JSON.parse(readFileSync(p, 'utf-8'))
+    if (!prefs || typeof prefs !== 'object' || Array.isArray(prefs)) throw new Error('Invalid preferences.')
+    return prefs
   } catch {
-    return {}
+    throw new Error('Saved preferences could not be read; existing data has been retained.')
   }
 }
 
@@ -28,10 +30,12 @@ function save(prefs: Prefs): void {
 // your library shouldn't just turn itself on without the user opting in
 // from Settings first.
 export function getMcpEnabled(): boolean {
-  return load().mcpEnabled === true
+  // Temporarily disabled in this build, including previously enabled profiles.
+  return false
 }
 
 export function setMcpEnabled(enabled: boolean): void {
+  if (enabled) throw new Error('The MCP server is temporarily disabled.')
   const prefs = load()
   prefs.mcpEnabled = enabled
   save(prefs)

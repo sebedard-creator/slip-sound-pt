@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { constants, mkdirSync, readdirSync } from 'node:fs'
-import { access, lstat, realpath, unlink } from 'node:fs/promises'
+import { mkdirSync, readdirSync } from 'node:fs'
+import { lstat, realpath, unlink } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { CatalogEntry, CatalogView } from '../shared/catalog'
 import { countSounds, openDatabase } from './db'
-import { sameSourceIdentity, sourceIdentity } from './indexer'
+import { catalogOnline, invalidateLibraryUpdate, sourceIdentity } from './indexer'
+import { removeSimilarityIndex } from './similarityCache'
+export { catalogOnline } from './indexer'
 import { readCatalog } from './catalogReaders'
 
 interface Source {
@@ -83,33 +85,6 @@ export async function activateCatalog(storage: string, input: string): Promise<O
   }
 }
 
-const probes = new WeakMap<Source, Promise<boolean>>()
-
-export async function catalogOnline(source: Source): Promise<boolean> {
-  let probe = probes.get(source)
-  if (!probe) {
-    probe = access(source.folder, constants.R_OK | constants.X_OK)
-      .then(() => sourceIdentity(source.folder))
-      .then(
-        (identity) => sameSourceIdentity(identity.key, source.identity),
-        () => false
-      )
-      .finally(() => probes.delete(source))
-    probes.set(source, probe)
-  }
-  let timeout: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      probe,
-      new Promise<boolean>((resolve) => {
-        timeout = setTimeout(() => resolve(false), 2000)
-      })
-    ])
-  } finally {
-    clearTimeout(timeout)
-  }
-}
-
 export async function catalogView(catalog: OpenCatalog): Promise<CatalogView> {
   const source = catalog.source
   const online = await catalogOnline(source)
@@ -127,9 +102,9 @@ export function hideCatalog(storage: string, folder: string): void {
   }
 }
 
-// Call only after confirmation and after all application connections to this catalog are closed.
-// Only registry-owned UUID SQLite files are eligible; the media folder is never a deletion target.
-export async function deleteCatalog(storage: string, folder: string): Promise<void> {
+// Call only after confirmation and after the catalog connections and analysis worker are closed.
+// Deletion is scoped to the registered catalog UUID and its application-owned artifacts.
+export async function deleteCatalog(storage: string, folder: string, similarityRoot: string): Promise<void> {
   const entry = entries(storage).find((item) => item.folder === folder)
   if (!entry) throw new Error('Local library not found')
   const storagePath = await realpath(storage)
@@ -137,7 +112,7 @@ export async function deleteCatalog(storage: string, folder: string): Promise<vo
   const path = resolve(storagePath, filename)
   if (!/^[0-9a-f-]{36}\.sqlite$/.test(filename) || dirname(path) !== storagePath)
     throw new Error('Invalid catalog location')
-  const owned = [path, path + '-wal', path + '-shm']
+  const owned = [path, path + '-wal', path + '-shm', path + '.duplicates', path + '.duplicates-wal', path + '.duplicates-shm', path + '.duplicates-journal']
   for (const file of owned) {
     const info = await lstat(file).catch((error) => {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT' && file !== path) return null
@@ -153,6 +128,8 @@ export async function deleteCatalog(storage: string, folder: string): Promise<vo
   } finally {
     db.close()
   }
+  // Keep the registered catalog available for a retry if local analysis cleanup fails.
+  await removeSimilarityIndex(similarityRoot, filename)
   await unlink(path)
   for (const file of owned.slice(1)) {
     await unlink(file).catch((error) => {
@@ -202,6 +179,8 @@ export async function reconnectCatalog(
         )
       }
     }
+    // Reconnection invalidates the old discovery queue, even if the new disk has the same mount path.
+    invalidateLibraryUpdate(db)
     db.exec('UPDATE sounds SET missing = 1 WHERE missing = 0')
     db.prepare('UPDATE catalog_source SET folder = ?, identity = ?').run(folder, identity)
     db.exec('COMMIT')

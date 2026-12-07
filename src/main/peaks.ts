@@ -21,6 +21,7 @@ import { join } from 'path'
 import { getFfmpegPath } from './export'
 import {
   MAX_WAVEFORM_CHANNELS,
+  type WaveformPreparationOutcome,
   type WaveformPeaks,
   type WaveformResolution
 } from '../shared/waveform'
@@ -183,6 +184,23 @@ function cacheKey(path: string, group?: SplitAudioSource): string | null {
       .digest('hex')
   } catch {
     return null
+  }
+}
+
+// Capture before moving a source: the normal keys require its file stats.
+export function duplicateWaveformKeys(paths: string[], group?: SplitAudioSource): string[] {
+  return [...new Set([...paths.map(path => cacheKey(path)), ...(group ? [cacheKey(group.primary, group)] : [])]
+    .filter((key): key is string => !!key))]
+}
+
+export function forgetDuplicateWaveforms(keys: string[]): void {
+  for (const key of keys) {
+    if (!/^[a-f0-9]{40}$/.test(key)) throw new Error('Invalid waveform cache identity.')
+    if (detailCache?.key === key) detailCache = undefined
+    for (const directory of [cacheDir(), preparedDir()]) {
+      try { unlinkSync(join(directory, `${key}.bin`)) }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    }
   }
 }
 
@@ -412,7 +430,7 @@ export async function getWaveformPeaks(
   return decoded[resolution]
 }
 
-export async function prepareWaveform(path: string, signal: AbortSignal): Promise<void> {
+export async function prepareWaveform(path: string, signal: AbortSignal): Promise<WaveformPreparationOutcome | undefined> {
   if ((active || waveformPauses) && !signal.aborted) {
     let stopWaiting!: () => void
     const stopped = new Promise<void>((resolve) => {
@@ -432,22 +450,24 @@ export async function prepareWaveform(path: string, signal: AbortSignal): Promis
   }
   if (signal.aborted) return
   const group = await splitAudioSource(path)
+  if (signal.aborted) return
   const key = cacheKey(path, group)
   if (!key) throw new Error('File not found')
   const file = join(preparedDir(), `${key}.bin`)
-  if (readPeaks(file, key, true)) return
+  if (readPeaks(file, key, true)) return 'reused'
   const temporary = join(cacheDir(), `${key}.bin`)
   if (readPeaks(temporary, key)) {
     publishPeaks(file, (staging) => copyFileSync(temporary, staging))
-    return
+    return 'reused'
   }
-  const stop = () => preparing?.proc.kill()
+  const stop = (): void => { preparing?.proc.kill() }
   signal.addEventListener('abort', stop, { once: true })
   try {
     const pending = decodePeaks(path, file, true, group)
     const job = preparing
     try {
       await pending
+      return 'generated'
     } catch (error) {
       if (job?.interrupted && !signal.aborted) return prepareWaveform(path, signal)
       throw error

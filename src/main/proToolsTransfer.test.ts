@@ -88,6 +88,40 @@ async function stereo(): Promise<{ sourcePath: string; bytes: Buffer }> {
   return { sourcePath, bytes }
 }
 
+it('changes Sync Point placement without changing rendered media identity or registry records', async () => {
+  const { sourcePath } = await stereo()
+  const request: ProToolsTransferRequest = { sourcePath, preserveHandles: true, region: null,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
+  const first = await prepareProToolsTransfer(request, root)
+  for (const sample of [0, 400, 800]) {
+    const next = await prepareProToolsTransfer({ ...request, syncPoint: { sample, sampleRate: 48000 } }, root)
+    expect(next.syncOffsetFrames).toBe(sample)
+    expect(next.files).toEqual(first.files)
+    expect(transferRecord(next)).not.toHaveProperty('syncOffsetFrames')
+  }
+  const plain = await prepareProToolsTransfer(request, root)
+  expect(plain.syncOffsetFrames).toBeUndefined()
+  expect(plain.files).toEqual(first.files)
+})
+
+it.each([true, false])('maps the saved point through resampling and varispeed with handles=%s', async preserveHandles => {
+  const { sourcePath } = await stereo()
+  const request: ProToolsTransferRequest = { sourcePath, preserveHandles, varispeed: .5,
+    region: { start: 200 / 48000, end: 1200 / 48000 }, syncPoint: { sample: 600, sampleRate: 48000 },
+    profile: { sampleRate: 96000, bitDepth: 24, channels: 'interleaved' } }
+  const transfer = await prepareProToolsTransfer(request, root)
+  expect(transfer.syncOffsetFrames).toBe(1600)
+  expect(transfer.clipRegion).toEqual(preserveHandles ? { startFrame: 800, endFrame: 4800 } : undefined)
+})
+
+it('rejects a point outside the SS selection before publishing any session media', async () => {
+  const { sourcePath } = await stereo()
+  await expect(prepareProToolsTransfer({ sourcePath, preserveHandles: true,
+    region: { start: 200 / 48000, end: 1200 / 48000 }, syncPoint: { sample: 100, sampleRate: 48000 },
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }, root)).rejects.toThrow('outside the selected audio')
+  expect(await sessionFiles()).toEqual(['stereo fixture.wav'])
+})
+
 it.each([16, 24, 32] as const)('remuxes matching %i-bit WAV audio without conversion and reports actual progress', async bitDepth => {
   const fixture = await stereo()
   const sourcePath = bitDepth === 16 ? fixture.sourcePath : join(root, `source-${bitDepth}.wav`)
@@ -390,7 +424,9 @@ it('refuses a prepared WAV whose content changed without changing its filename o
 it.each([
   { varispeed: undefined, sumToMono: undefined },
   { varispeed: 0.5, sumToMono: false },
-  { varispeed: 1, sumToMono: true }
+  { varispeed: 1, sumToMono: true },
+  { clipGainDb: -6 },
+  { clipGainDb: 6 }
 ])('reuses identical verified media without rendering again: %j', async effects => {
   const { sourcePath } = await stereo()
   const request: ProToolsTransferRequest = { sourcePath, ...effects, preserveHandles: true, region: null,
@@ -492,6 +528,8 @@ it('reuses the same trimmed selection after PT metadata changes and a restart wi
 it.each([
   { varispeed: 0.5 },
   { sumToMono: true },
+  { clipGainDb: -6 },
+  { clipGainDb: 6 },
   { profile: { sampleRate: 44100, bitDepth: 16, channels: 'interleaved' } },
   { profile: { sampleRate: 48000, bitDepth: 24, channels: 'interleaved' } },
   { profile: { sampleRate: 48000, bitDepth: 16, channels: 'split-mono' } },
@@ -506,6 +544,122 @@ it.each([
   const second = await prepareProToolsTransfer({ ...request, ...changes }, root)
   expect(second.files.every(file => file.path !== first.files[0].path)).toBe(true)
   expect(await readFile(first.files[0].path)).toEqual(original)
+})
+
+it.each([-12, 6])('renders %s dB into all samples while retaining full handles, BWF placement and the original source', async clipGainDb => {
+  const { sourcePath, bytes } = await stereo()
+  const request: ProToolsTransferRequest = { sourcePath, clipGainDb, preserveHandles: true,
+    region: { start: 137 / 48000, end: 651 / 48000 },
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' },
+    spot: { timeReference: 123456, track: 'FX' } }
+  const transfer = await prepareProToolsTransfer(request, root)
+  expect(transfer.outputFrames).toBe(1600)
+  expect(transfer.clipRegion).toEqual({ startFrame: 137, endFrame: 651 })
+  const chunks = wavChannels(await readFile(transfer.files[0].path))
+  expect(chunks.get('bext')!.readBigUInt64LE(338)).toBe(123456n)
+  const data = chunks.get('data')!
+  const gain = 10 ** (clipGainDb / 20)
+  for (let frame = 0; frame < 1600; frame += 13)
+    for (let channel = 0; channel < 2; channel++) {
+      const offset = (frame * 2 + channel) * 2
+      expect(Math.abs(data.readInt16LE(offset) - bytes.readInt16LE(44 + offset) * gain)).toBeLessThanOrEqual(1)
+    }
+  expect(transferRecord(transfer)).toMatchObject({ clipGainDb, renderMode: 'convert' })
+  expect(await readFile(sourcePath)).toEqual(bytes)
+})
+
+it('retains the exact existing unity-gain UID and fast copy path for explicit 0 and -0 dB', async () => {
+  const { sourcePath } = await stereo()
+  const request: ProToolsTransferRequest = { sourcePath, preserveHandles: true, region: null,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
+  const first = await prepareProToolsTransfer(request, root)
+  const sourceIdentity = await readMediaIdentity(sourcePath)
+  const oldUid = createHash('sha256').update(JSON.stringify({
+    version: 'protools-media-v1', sourceIdentity, sampleRate: 48000, bitDepth: 16,
+    channels: 2, split: false, mono: false, playbackRate: 48000, trim: null, timeReference: null
+  })).digest('hex').slice(0, 12)
+  expect(first.files[0].path).toContain(`_${oldUid}.wav`)
+  for (const clipGainDb of [0, -0]) {
+    const repeated = await prepareProToolsTransfer({ ...request, clipGainDb }, root)
+    expect(repeated.files).toEqual(first.files)
+    expect(transferRecord(repeated).renderMode).toBe('copy')
+  }
+})
+
+it('applies gain once after Sum to Mono and preserves the frame count', async () => {
+  const { sourcePath, bytes } = await stereo()
+  const request: ProToolsTransferRequest = { sourcePath, clipGainDb: -6, sumToMono: true,
+    preserveHandles: true, region: null, profile: { sampleRate: 48000, bitDepth: 32, channels: 'interleaved' } }
+  const transfer = await prepareProToolsTransfer(request, root)
+  expect(transfer.files).toHaveLength(1)
+  expect(transfer.files[0].channels).toBe(1)
+  expect(transfer.outputFrames).toBe(1600)
+  const data = wavChannels(await readFile(transfer.files[0].path)).get('data')!
+  for (let frame = 0; frame < 1600; frame += 17) {
+    const average = (bytes.readInt16LE(44 + frame * 4) + bytes.readInt16LE(46 + frame * 4)) / (2 * 32768)
+    // pan may select an intermediate 16-bit format before the volume filter.
+    expect(Math.abs(data.readFloatLE(frame * 4) - average * 10 ** (-6 / 20))).toBeLessThan(1 / 32768)
+  }
+  expect(await readFile(sourcePath)).toEqual(bytes)
+})
+
+it.each([2, 8])('shares one gain-aware UID between interleaved and %s split channels, including varispeed and PT import metadata', async channels => {
+  const sourcePath = join(root, 'multichannel.wav')
+  execFileSync(getFfmpegPath()!, ['-v', 'error', '-f', 'lavfi', '-i',
+    `aevalsrc=${Array.from({ length: channels }, (_, i) => (i + 1) * 0.05).join('|')}:s=48000:d=0.2:c=${channels === 2 ? 'stereo' : '7.1'}`,
+    '-c:a', 'pcm_f32le', sourcePath])
+  const original = await readFile(sourcePath)
+  const request: ProToolsTransferRequest = { sourcePath, clipGainDb: -6, varispeed: 0.5, preserveHandles: true,
+    region: { start: 0.05, end: 0.1 }, profile: { sampleRate: 44100, bitDepth: 32, channels: 'interleaved' } }
+  const whole = await prepareProToolsTransfer(request, root)
+  const splitRequest = { ...request, profile: { ...request.profile, channels: 'split-mono' as const } }
+  const split = await prepareProToolsTransfer(splitRequest, root)
+  expect(whole.clipRegion).toEqual({ startFrame: 4410, endFrame: 8820 })
+  const uid = (path: string): string => path.match(/_([a-f0-9]{12})(?:\.[LR]|_CH\d{2})?\.wav$/)![1]
+  expect(split.files.map(file => uid(file.path))).toEqual(Array(channels).fill(uid(whole.files[0].path)))
+  const data = wavChannels(await readFile(whole.files[0].path)).get('data')!
+  for (const [channel, file] of split.files.entries()) {
+    const mono = wavChannels(await readFile(file.path)).get('data')!
+    // Allow resampler DC ripple; representation equality below remains sample-exact.
+    expect(mono.readFloatLE(500 * 4)).toBeCloseTo((channel + 1) * 0.05 * 10 ** (-6 / 20), 5)
+    expect(mono.readFloatLE(500 * 4)).toBe(data.readFloatLE((500 * channels + channel) * 4))
+  }
+  for (const file of [...whole.files, ...split.files]) await writeFile(file.path, afterProToolsSpot(await readFile(file.path), 1))
+  for (const [input, first] of [[request, whole], [splitRequest, split]] as const) {
+    const updates: ProToolsProgressUpdate[] = []
+    const again = await prepareProToolsTransfer(input, root, undefined, { report: update => updates.push(update) })
+    expect(again.files.map(file => file.path)).toEqual(first.files.map(file => file.path))
+    expect(updates.some(update => update.phase === 'render')).toBe(false)
+    await expect(assertMediaIdentity(again.files[0].path, again.files[0])).resolves.toBeDefined()
+  }
+  expect(await readFile(sourcePath)).toEqual(original)
+}, 15000)
+
+it('reuses gain-rendered media after restart and keeps full-handle and trimmed-region identities separate', async () => {
+  const { sourcePath, bytes } = await stereo()
+  const request: ProToolsTransferRequest = { sourcePath, clipGainDb: -6, preserveHandles: true,
+    region: { start: 100 / 48000, end: 800 / 48000 },
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
+  const first = await prepareProToolsTransfer(request, root)
+  const other = { start: 900 / 48000, end: 1400 / 48000 }
+  const handles = await prepareProToolsTransfer({ ...request, region: other }, root)
+  expect(handles.files).toEqual(first.files)
+  const cut = await prepareProToolsTransfer({ ...request, preserveHandles: false }, root)
+  const cutOther = await prepareProToolsTransfer({ ...request, region: other, preserveHandles: false }, root)
+  expect(new Set([first, cut, cutOther].map(transfer => transfer.files[0].path)).size).toBe(3)
+  await writeFile(cut.files[0].path, afterProToolsSpot(await readFile(cut.files[0].path), 1))
+  vi.resetModules()
+  const restarted = await import('./proToolsTransfer')
+  const repeated = await restarted.prepareProToolsTransfer({ ...request, preserveHandles: false }, root)
+  expect(repeated.files[0].path).toBe(cut.files[0].path)
+  expect(transferRecord(repeated).clipGainDb).toBe(-6)
+  expect(await readFile(sourcePath)).toEqual(bytes)
+})
+
+it('rejects an invalid gain at the transfer boundary before reading or publishing media', async () => {
+  await expect(prepareProToolsTransfer({ sourcePath: join(root, 'absent.wav'), clipGainDb: '6' as never,
+    region: null, profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }, root)).rejects.toThrow('Clip Gain')
+  expect(await readdir(root)).toEqual([])
 })
 
 it('keeps the media UID stable across restart without trusting stored registry fingerprints', async () => {
@@ -865,6 +1019,104 @@ it.each([3, 8])('prepares %s-channel audio as split mono for a mono track in sou
   }
 
 }, 15000)
+
+it.each(['5.0', '5.0(side)'])('pads %s with a silent LFE, preserves each source channel and reuses its distinct media', async layout => {
+  const sourcePath = join(root, 'five.wav')
+  execFileSync(getFfmpegPath()!, ['-v', 'error', '-f', 'lavfi', '-i',
+    `aevalsrc=0.1|0.2|0.3|0.4|0.5:s=48000:d=0.05:c=${layout}`, '-c:a', 'pcm_s16le', sourcePath])
+  const original = await readFile(sourcePath)
+  const request: ProToolsTransferRequest = { sourcePath, expectedChannels: 5, padLfe: true, region: null, preserveHandles: true,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
+  const raw = await prepareProToolsTransfer({ ...request, padLfe: false }, root)
+  const padded = await prepareProToolsTransfer(request, root)
+  expect(padded.sourceChannels).toBe(5)
+  expect(padded.files[0]).toMatchObject({ channels: 6, channelMask: 63 })
+  expect(padded.outputFrames).toBe(raw.outputFrames)
+  expect(padded.files[0].path).not.toBe(raw.files[0].path)
+  validateTransferTarget(padded, 6)
+  const input = wavChannels(original).get('data')!, output = wavChannels(await readFile(padded.files[0].path)).get('data')!
+  for (let frame = 0; frame < padded.outputFrames; frame++) {
+    expect(output.readInt16LE((frame * 6 + 3) * 2)).toBe(0)
+    for (const [channel, from] of [0, 1, 2, null, 3, 4].entries()) if (from !== null)
+      expect(output.readInt16LE((frame * 6 + channel) * 2)).toBe(input.readInt16LE((frame * 5 + from) * 2))
+  }
+  const updates: ProToolsProgressUpdate[] = []
+  const repeated = await prepareProToolsTransfer(request, root, undefined, { report: value => updates.push(value) })
+  expect(repeated.files).toEqual(padded.files)
+  expect(updates.some(value => value.phase === 'render')).toBe(false)
+  expect(transferRecord(padded).padLfe).toBe(true)
+  expect(await readFile(sourcePath)).toEqual(original)
+}, 15000)
+
+it('preserves 5.0 routing and silent LFE through session-rate conversion, varispeed, gain and region handles', async () => {
+  const sourcePath = join(root, 'processed-five.wav')
+  execFileSync(getFfmpegPath()!, ['-v', 'error', '-f', 'lavfi', '-i',
+    'aevalsrc=0.1|0.2|0.3|0.4|0.5:s=48000:d=0.2:c=5.0', '-c:a', 'pcm_s24le', sourcePath])
+  const request: ProToolsTransferRequest = { sourcePath, expectedChannels: 5, padLfe: true,
+    region: { start: .05, end: .15 }, preserveHandles: true, varispeed: .5, clipGainDb: -6.020599913279624,
+    profile: { sampleRate: 44100, bitDepth: 24, channels: 'interleaved' } }
+  const control = await prepareProToolsTransfer({ ...request, padLfe: false }, root)
+  const result = await prepareProToolsTransfer(request, root)
+  expect(result.files[0]).toMatchObject({ channels: 6, channelMask: 63 })
+  expect(result.outputFrames).toBe(17640)
+  expect(result.clipRegion).toEqual({ startFrame: 4410, endFrame: 13230 })
+  const output = wavChannels(await readFile(result.files[0].path)).get('data')!
+  const unpadded = wavChannels(await readFile(control.files[0].path)).get('data')!
+  for (let frame = 0; frame < result.outputFrames; frame++) expect(output.readIntLE((frame * 6 + 3) * 3, 3)).toBe(0)
+  for (let frame = 200; frame < result.outputFrames - 200; frame += 17)
+    for (const [channel, from] of [0, 1, 2, null, 3, 4].entries()) if (from !== null)
+      expect(Math.abs(output.readIntLE((frame * 6 + channel) * 3, 3) - unpadded.readIntLE((frame * 5 + from) * 3, 3))).toBeLessThanOrEqual(1)
+}, 15000)
+
+it('prepares +200% varispeed with correct handles and reuses only the matching rendered media', async () => {
+  const sourcePath = join(root, 'fast-varispeed.wav')
+  execFileSync(getFfmpegPath()!, ['-v', 'error', '-f', 'lavfi', '-i',
+    'aevalsrc=0.3*sin(2*PI*440*t):s=48000:d=0.3', '-c:a', 'pcm_s16le', sourcePath])
+  const original = await readFile(sourcePath)
+  const request: ProToolsTransferRequest = { sourcePath, region: { start: .03, end: .18 }, preserveHandles: true,
+    varispeed: 3, profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
+  const faster = await prepareProToolsTransfer(request, root)
+  const previousLimit = await prepareProToolsTransfer({ ...request, varispeed: 2 }, root)
+  expect(faster.outputFrames).toBe(4800)
+  expect(faster.clipRegion).toEqual({ startFrame: 480, endFrame: 2880 })
+  expect(faster.files[0].path).toMatch(/__vs300_[a-f0-9]{12}\.wav$/)
+  expect(faster.files[0].path).not.toBe(previousLimit.files[0].path)
+  const updates: ProToolsProgressUpdate[] = []
+  const repeated = await prepareProToolsTransfer(request, root, undefined, { report: update => updates.push(update) })
+  expect(repeated.files).toEqual(faster.files)
+  expect(updates.some(update => update.phase === 'render')).toBe(false)
+  expect(transferRecord(faster).varispeed).toBe(3)
+  const trimmed = await prepareProToolsTransfer({ ...request, preserveHandles: false }, root)
+  expect(trimmed.outputFrames).toBe(2400)
+  expect(trimmed.files[0].path).not.toBe(faster.files[0].path)
+  expect(await readFile(sourcePath)).toEqual(original)
+})
+
+it('leaves existing six-channel media and its Smart Transfer identity unchanged', async () => {
+  const sourcePath = join(root, 'already-six.wav')
+  execFileSync(getFfmpegPath()!, ['-v', 'error', '-f', 'lavfi', '-i',
+    'aevalsrc=0.1|0.2|0.3|0|0.4|0.5:s=48000:d=0.02:c=5.1', '-c:a', 'pcm_s24le', sourcePath])
+  const request: ProToolsTransferRequest = { sourcePath, region: null,
+    profile: { sampleRate: 48000, bitDepth: 24, channels: 'interleaved' } }
+  const original = await prepareProToolsTransfer(request, root)
+  const same = await prepareProToolsTransfer({ ...request, padLfe: true }, root)
+  expect(same.files).toEqual(original.files)
+  expect(same.files[0].channels).toBe(6)
+  expect(transferRecord(same).padLfe).toBeUndefined()
+})
+
+it('does not mistake a five-channel 4.1 layout or an unidentified layout for 5.0', async () => {
+  const sourcePath = join(root, 'other-five.wav')
+  execFileSync(getFfmpegPath()!, ['-v', 'error', '-f', 'lavfi', '-i',
+    'aevalsrc=0.1|0.2|0.3|0.4|0.5:s=48000:d=0.02:c=4.1', '-c:a', 'pcm_s16le', sourcePath])
+  const request: ProToolsTransferRequest = { sourcePath, padLfe: true, region: null,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } }
+  await expect(prepareProToolsTransfer(request, root)).rejects.toThrow('identified L/R/C/Ls/Rs')
+  const bytes = await readFile(sourcePath)
+  const fmt = bytes.indexOf(Buffer.from('fmt ')); bytes.writeUInt32LE(0, fmt + 8 + 20)
+  await writeFile(sourcePath, bytes)
+  await expect(prepareProToolsTransfer(request, root)).rejects.toThrow('identified L/R/C/Ls/Rs')
+})
 
 it('converts 5.1 to the session rate and preserves channel identity in interleaved and split WAVs', async () => {
   const sourcePath = join(root, 'surround.wav')

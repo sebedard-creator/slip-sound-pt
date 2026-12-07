@@ -47,8 +47,8 @@ tar xf "$archives/ffmpeg-6.1.1.tar.xz"
     --enable-demuxer=wav,aiff,flac,mp3,ogg,mov,aac,matroska,caf,au \
     --enable-decoder='pcm_*,adpcm_*,flac,mp3,vorbis,opus,aac,alac' \
     --enable-parser=aac,flac,mpegaudio,opus,vorbis \
-    --enable-muxer=wav,ogg,pcm_f32le,null \
-    --enable-encoder=pcm_s16le,pcm_s24le,pcm_f32le,libvorbis \
-    --enable-filter='abuffer,abuffersink,join,aevalsrc,aformat,aresample,asetrate,asetpts,asplit,atrim,pan'
+    --enable-muxer=wav,flac,ogg,pcm_f32le,null,rawvideo \
+    --enable-encoder=pcm_s16le,pcm_s24le,pcm_f32le,pcm_f64le,flac,libvorbis,rawvideo \
+    --enable-filter='abuffer,abuffersink,join,aevalsrc,aformat,aresample,asetrate,asetpts,asplit,atrim,pan,volume,showspectrum,vstack'
   make -j"$jobs" ffmpeg
 )

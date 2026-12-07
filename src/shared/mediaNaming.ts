@@ -1,4 +1,4 @@
-import type { MediaMetadata } from './catalog'
+import { mediaDescription, type MediaMetadata } from './catalog'
 
 export const MAX_MEDIA_FILENAME_CHARACTERS = 150
 const MAX_FILENAME_BYTES = 255
@@ -14,14 +14,14 @@ export function mediaNameFields(row: {
   filename: string
   category?: string | null
   subcategory?: string | null
-  metadata?: Pick<MediaMetadata, 'library' | 'source' | 'category'> & {
+  metadata?: Pick<MediaMetadata, 'description' | 'library' | 'source' | 'category'> & {
     bwf?: { description: string }
   }
 }): MediaNameFields {
   const category =
     row.category && row.category !== 'Uncategorized' ? row.category : row.metadata?.category
   return {
-    description: row.metadata?.bwf?.description,
+    description: mediaDescription(row.metadata),
     category: category ? category + (row.subcategory ? ' / ' + row.subcategory : '') : undefined,
     library: row.metadata?.library,
     source: row.metadata?.source,

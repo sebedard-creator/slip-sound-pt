@@ -292,7 +292,7 @@ function buildMcpServer(deps: McpDeps): McpServer {
         oggQuality: z.number().min(0).max(10).optional().describe('OGG only: VBR quality, 0-10'),
         start: z.number().optional().describe('Trim start in seconds, omit for start of file'),
         end: z.number().optional().describe('Trim end in seconds, omit for end of file'),
-        varispeed: z.number().min(MIN_VARISPEED).max(MAX_VARISPEED).optional().describe('Speed ratio: 0.01 to 2, default 1. Pitch follows speed; applied after trimming.'),
+        varispeed: z.number().min(MIN_VARISPEED).max(MAX_VARISPEED).optional().describe('Speed ratio: 0.01 to 3 (-99% to +200%), default 1. Pitch follows speed; applied after trimming.'),
         sumToMono: z.boolean().optional().describe('Average all source channels with 1/N gain into one mono output channel.')
       }
     },

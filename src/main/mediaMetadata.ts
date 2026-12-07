@@ -5,10 +5,10 @@ import { extname } from 'node:path'
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom'
 import { Blowfish } from 'egoroof-blowfish'
 import { parseAudioHeader, type AudioMeta } from './audioMeta'
-import type { MediaMetadata } from '../shared/catalog'
+import { mediaDescription, type MediaMetadata } from '../shared/catalog'
 import ucsData from './ucs-8.2.1.json'
 
-export const CATALOG_METADATA_VERSION = 8
+export const CATALOG_METADATA_VERSION = 9
 // Only versions before this boundary included path/filename category guesses.
 export const EMBEDDED_CATEGORY_VERSION = 6
 export interface CatalogPcm {
@@ -127,6 +127,9 @@ function parseSmed(b: Buffer): MediaMetadata | undefined {
     const edited = values.get('slipsound_metadata_version') === '1'
     const empty = new Set((values.get('slipsound_empty_fields') ?? '').split(','))
     return {
+      description: empty.has('description')
+        ? ''
+        : (values.get('description') ?? values.get('bwdescription'))?.trim(),
       library: empty.has('library') ? '' : edited ? values.get('library') ?? '' : values.get('library') || undefined,
       source: empty.has('source') ? '' : edited ? values.get('source') ?? '' : values.get('source') || undefined,
       category: empty.has('category') ? '' : edited ? values.get('category') ?? '' : values.get('category') || values.get('_flatcategory') || undefined,
@@ -171,6 +174,10 @@ function parseIXml(b: Buffer): MediaMetadata | undefined {
       .map((node) => [field(node, 'NAME'), field(node, 'VALUE')])
   )
   return {
+    description:
+      field(childElement(root, 'BWF'), 'BWF_DESCRIPTION') ||
+      field(childElement(root, 'BEXT'), 'BWF_DESCRIPTION') ||
+      field(user, 'DESCRIPTION') || undefined,
     library:
       field(user, 'LIBRARY') ||
       field(aswg, 'library') ||
@@ -298,10 +305,11 @@ function id3Text(b: Buffer): string | undefined {
 }
 
 // Soundminer's legacy ID3 mapping: TPE1 = Library, TOAL = Source, TCON = Category.
+// TIT3 supplies Description when SMED, BWF and explicit iXML descriptions are absent.
 // These have different meanings in music tags, so the caller requires a Soundminer marker.
 // Public ID3 text is a fallback for the separately decoded SMED metawrapper.
-function parseSoundminerId3(b: Buffer): Pick<MediaMetadata, 'library' | 'source' | 'category'> {
-  const fields: Pick<MediaMetadata, 'library' | 'source' | 'category'> = {}
+function parseSoundminerId3(b: Buffer): Pick<MediaMetadata, 'description' | 'library' | 'source' | 'category'> {
+  const fields: Pick<MediaMetadata, 'description' | 'library' | 'source' | 'category'> = {}
   const alternatives: Record<string, string | undefined> = {}
   const complete = () => ({
     ...fields,
@@ -344,7 +352,7 @@ function parseSoundminerId3(b: Buffer): Pick<MediaMetadata, 'library' | 'source'
     let value = body.subarray(offset + 10, offset + 10 + length)
     offset += 10 + length
     const key =
-      id === 'TPE1' ? 'library' : id === 'TOAL' ? 'source' : id === 'TCON' ? 'category' : undefined
+      id === 'TPE1' ? 'library' : id === 'TOAL' ? 'source' : id === 'TCON' ? 'category' : id === 'TIT3' ? 'description' : undefined
     // Ignore grouped, compressed/encrypted frames and unknown format flags, without losing frame alignment.
     if (
       (!key && id !== 'TPE2' && id !== 'TOWN') ||
@@ -396,7 +404,7 @@ async function readWave(
   let rf64Size: number | undefined
   const legacy: Pick<MediaMetadata, 'library' | 'category'> = {}
   const info: Pick<MediaMetadata, 'library' | 'source' | 'category'> = {}
-  const id3: Pick<MediaMetadata, 'library' | 'source' | 'category'> = {}
+  const id3: Pick<MediaMetadata, 'description' | 'library' | 'source' | 'category'> = {}
   let smed: MediaMetadata | undefined
   let soundminer = false
   const rf64 = head.toString('ascii', 0, 4) === 'RF64'
@@ -448,6 +456,7 @@ async function readWave(
       id3.library ??= fields.library
       id3.source ??= fields.source
       id3.category ??= fields.category
+      id3.description ??= fields.description
     } else if (id === 'SMED') {
       soundminer = true
       if (length <= 4 * 1024 * 1024) smed ??= parseSmed(await readAt(file, length, body, head))
@@ -458,6 +467,10 @@ async function readWave(
   metadata.library ||= legacy.library || (soundminer ? id3.library : undefined) || info.library
   metadata.source ||= (soundminer ? id3.source : undefined) || info.source
   metadata.category ||= legacy.category || (soundminer ? id3.category : undefined) || info.category
+  const description = smed?.description ?? (
+    metadata.bwf?.description || metadata.description || (soundminer ? id3.description : undefined)
+  )
+  if (description !== undefined) metadata.description = description
   if (smed) {
     if (smed.library !== undefined) metadata.library = smed.library
     if (smed.source !== undefined) metadata.source = smed.source
@@ -525,7 +538,7 @@ export function searchableMetadata(metadata?: MediaMetadata): string {
     metadata?.source,
     metadata?.category,
     metadata?.subcategory,
-    metadata?.bwf?.description,
+    mediaDescription(metadata),
     metadata?.bwf?.originator,
     metadata?.bwf?.originatorReference,
     metadata?.ixml?.project,

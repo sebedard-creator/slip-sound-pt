@@ -53,12 +53,23 @@ exec > >(tee "$build_root/update-spot.log") 2>&1
 printf 'Mise à jour du build existant : %s\n' "$build_root"
 # Remove obsolete source files when reusing a previous build directory.
 /usr/bin/rsync -a --delete "$source_root/src/" "$build_root/src/"
+/usr/bin/rsync -a --delete "$source_root/resources/" "$build_root/resources/"
 tar -C "$source_root" -cf - ptsl-local build/beta/build-ffmpeg.sh build/beta/package-macos.py build/beta/test-package-macos.py build/beta/verify-release.cjs build/entitlements.mac.plist \
   | tar -C "$build_root" -xf -
-cp "$source_root/package.json" "$source_root/package-lock.json" "$build_root/"
+cp "$source_root/package.json" "$source_root/package-lock.json" \
+  "$source_root/electron.vite.config.ts" "$source_root/tsconfig.json" \
+  "$source_root/tsconfig.node.json" "$source_root/tsconfig.web.json" "$build_root/"
 cd "$build_root"
-if ! "$ffmpeg" -hide_banner -filters 2>/dev/null | /usr/bin/grep -E '[[:space:]]join[[:space:]]' >/dev/null; then
-  printf '\nActivation du support audio split : recompilation de FFmpeg (une seule fois).\n'
+if ! "$ffmpeg" -hide_banner -filters 2>/dev/null | /usr/bin/grep -E '[[:space:]]join[[:space:]]' >/dev/null ||
+   ! "$ffmpeg" -hide_banner -filters 2>/dev/null | /usr/bin/grep -E '[[:space:]]volume[[:space:]]' >/dev/null ||
+   ! "$ffmpeg" -hide_banner -filters 2>/dev/null | /usr/bin/grep -E '[[:space:]]showspectrum[[:space:]]' >/dev/null ||
+   ! "$ffmpeg" -hide_banner -filters 2>/dev/null | /usr/bin/grep -E '[[:space:]]vstack[[:space:]]' >/dev/null ||
+   ! "$ffmpeg" -hide_banner -encoders 2>/dev/null | /usr/bin/grep -E '[[:space:]]rawvideo[[:space:]]' >/dev/null ||
+   ! "$ffmpeg" -hide_banner -encoders 2>/dev/null | /usr/bin/grep -E '[[:space:]]pcm_f64le[[:space:]]' >/dev/null ||
+   ! "$ffmpeg" -hide_banner -encoders 2>/dev/null | /usr/bin/grep -E '[[:space:]]flac[[:space:]]' >/dev/null ||
+   ! "$ffmpeg" -hide_banner -muxers 2>/dev/null | /usr/bin/grep -E '[[:space:]]flac[[:space:]]' >/dev/null ||
+   ! "$ffmpeg" -hide_banner -muxers 2>/dev/null | /usr/bin/grep -E '[[:space:]]rawvideo[[:space:]]' >/dev/null; then
+  printf '\nActivation des fonctions audio requises (dont Duplicate Finder en float64) : recompilation de FFmpeg une seule fois.\n'
   export MACOSX_DEPLOYMENT_TARGET=12.0
   export CFLAGS="-mmacosx-version-min=12.0"
   export LDFLAGS="-mmacosx-version-min=12.0"
@@ -66,6 +77,7 @@ if ! "$ffmpeg" -hide_banner -filters 2>/dev/null | /usr/bin/grep -E '[[:space:]]
   bash build/beta/build-ffmpeg.sh "$source_root/build/beta/source-archives" "$build_root/ffmpeg-build"
 fi
 npm ci --ignore-scripts --no-audit --no-fund
+npm rebuild sharp --no-audit --no-fund
 node node_modules/electron/install.js
 cp "$ffmpeg" node_modules/ffmpeg-static/ffmpeg
 npm run typecheck

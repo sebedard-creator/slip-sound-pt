@@ -85,3 +85,19 @@ it('migrates old catalogs to a zero counter without changing existing records', 
     expect(getSoundByPath(migrated, '/old/sound.wav')).toMatchObject({ duration: 3, channels: 2, popularity: 0 })
   } finally { migrated.close() }
 })
+
+it('ranks the most popular matching sound outside the loaded alphabetic page and breaks ties by filename', () => {
+  insertSounds(db, Array.from({ length: 300 }, (_, index) => ({
+    path: join(root, `match-${index}.wav`), filename: `match-${String(index).padStart(3, '0')}.wav`,
+    duration: 1, channels: 2, sample_rate: 48000, filesize: 44, category: 'Ambience',
+    subcategory: null, confidence: 1, matched_terms: [], folder: ''
+  })))
+  db.prepare('UPDATE sounds SET popularity=50 WHERE filename IN (?, ?)').run('match-299.wav', 'match-298.wav')
+  // An unrelated sound with an even larger counter must not win this search.
+  db.prepare('UPDATE sounds SET popularity=999 WHERE path=?').run(source)
+  const loaded = searchSounds(db, { query: 'match', sortBy: 'filename', sortDir: 'asc', limit: 100 })
+  expect(loaded.some(row => row.filename === 'match-298.wav')).toBe(false)
+  const ranked = searchSounds(db, { query: 'match', channels: 2, sortBy: 'popularity', sortDir: 'desc', limit: 1 })
+  expect(ranked).toHaveLength(1)
+  expect(ranked[0]).toMatchObject({ filename: 'match-298.wav', popularity: 50 })
+})

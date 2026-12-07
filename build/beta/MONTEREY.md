@@ -97,6 +97,25 @@ cible a changé, l'envoi est refusé. Les WAV restent dans le dossier `Audio Fil
 de la session : ils ne sont pas supprimés après l'envoi. Varispeed et Sum to Mono
 utilisent également ce parcours ; le volume d'écoute n'est pas appliqué aux médias envoyés.
 
+Les macros proposent aussi **Clip Gain** (−144 à +36 dB, 0 dB par défaut), rendu dans
+les envois automatiques et manuels associés à leur recherche. Le gain participe à l'UID
+du média ; le même traitement et le même gain réutilisent les médias vérifiés.
+`Update-Spot.command` recompile FFmpeg une fois si le filtre `volume` est absent.
+
+Sélectionner plusieurs sons dans Local puis **Prepare & Spot / ⌘B** les place à la suite,
+sur la même piste, dans l'ordre des résultats. Le lot part du curseur ou du début de la
+sélection Pro Tools ; il envoie les sons entiers, sans tenir compte de la fin de cette
+sélection ni de la région waveform active. Les réglages de traitement s'appliquent à chaque
+son. Les canaux d'un son restent superposés sur une piste mono avant de passer au son suivant.
+L'annulation entre les envois et les erreurs conservent les clips déjà confirmés ; le résultat
+en indique le nombre. Cette fonction demande une validation sur le Mac avec plusieurs clips
+de test. Aucun nouveau filtre FFmpeg ni nouveau binaire natif n'est nécessaire.
+
+**Spectral**, à gauche d'Auto-play, affiche un spectrogramme global 40 Hz–16 kHz
+par-dessus les waveforms. L'analyse se fait à la demande, avec un cache spectral
+total de 100 Mio maximum ; elle ne demande pas de réindexation. La mise à jour
+active également `showspectrum`, `vstack` et la sortie vidéo brute dans FFmpeg.
+
 En cas de délai d'attente après l'envoi, vérifiez la timeline et la Clip List
 avant toute nouvelle tentative. Un succès tardif ne peut pas être exclu.
 Avec Export as Region activé, le média complet conserve ses handles. Une sélection
@@ -108,6 +127,35 @@ La validation du helper natif et de son comportement dans Pro Tools 2024.3.1
 doit être effectuée sur le Mac ; les tests locaux simulent les réponses PTSL.
 
 ## Sources et licences
+
+**Freesound** se configure dans **File → Settings → API Keys → Freesound**. Le lien fourni
+ouvre la création de credentials ; utilisez une application dédiée à Slip Sound PT. Copiez
+son Client ID et sa clé, puis **Validate & Save**. Freesound n'apparaît qu'après validation.
+Pour les originaux, configurez la Redirect URI indiquée, puis **Connect in browser**.
+Après autorisation, collez l'adresse complète finale du navigateur dans SS et terminez
+avec **Finish connection**. Les clés et jetons sont chiffrés localement via le stockage
+sécurisé du système ; les jetons expirés sont renouvelés automatiquement. Sans connexion
+de compte, les aperçus HQ restent identifiés. La suppression des credentials ne touche
+pas aux médias déjà téléchargés ni aux Audio Files. Le serveur MCP est désactivé pour l'instant.
+
+L'onglet **Internet** recherche Openverse, Wikimedia Commons, Archive.org, NASA et GBIF
+sans clé API. **Search All Sources**, décoché par défaut, active toutes les sources disponibles ; sinon
+la recherche utilise la source choisie, Openverse au départ. Sélectionner un résultat
+télécharge l'audio avec progression et annulation, puis permet l'écoute et **Prepare & Spot**
+dans le même panneau que Local. Aucune bibliothèque locale n'est nécessaire.
+
+Les licences et crédits restent accessibles et sont conservés dans le registre de transfert.
+Les résultats CC BY nécessitent une attribution ; les médias NASA suivent leurs propres conditions.
+Les aperçus MP3 sont identifiés : leur conversion en WAV ne restaure pas la qualité originale.
+Le cache audio Internet persiste entre les lancements, avec un budget de 1 Gio et une limite
+de 256 Mio par fichier, distincts du cache spectral. Son nettoyage ne touche pas aux médias
+déjà livrés dans le dossier Audio Files. Aucun nouveau filtre FFmpeg ni réindexation n'est requis.
+
+Duplicate Finder (Settings) compare l'audio complet décodé en float64, y compris les
+ensembles split. Update-Spot recompile FFmpeg une seule fois si l'encodeur float64
+ou le support FLAC de validation manque. La première analyse lit toute la banque;
+Stop/Resume conserve les comparaisons terminées. Le déplacement utilise uniquement
+la corbeille macOS, avec confirmation et vérification d'une copie complète conservée.
 
 Application : GPL-3.0-or-later, voir `LICENSE`. Le FFmpeg de cette compilation
 utilise les sources FFmpeg 6.1.1, libogg 1.3.5 et libvorbis 1.3.7, fournies dans

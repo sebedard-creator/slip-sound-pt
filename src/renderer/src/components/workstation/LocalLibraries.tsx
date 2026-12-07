@@ -11,9 +11,6 @@ export function LocalLibraries(props: {
   onAdd: () => void
   onOpen: (folder: string) => void
   onRemove: (folder: string) => void
-  onReconnect: () => void
-  onReindex: () => void
-  onClose: () => void
 }) {
   return (
     <section id="local-libraries-manager" class="w-full max-w-4xl mx-auto p-6 flex flex-col gap-4">
@@ -63,20 +60,6 @@ export function LocalLibraries(props: {
               </div>
             )}
           </For>
-        </div>
-      </Show>
-      <Show when={props.current}>
-        <div class="flex flex-wrap items-center gap-2 border-t border-[var(--border-color)] pt-3">
-          <span class="text-[var(--text-muted)]">Active library:</span>
-          <Button disabled={props.busy} onClick={props.onReconnect}>
-            Reconnect source…
-          </Button>
-          <Button disabled={props.busy || !props.current?.online} onClick={props.onReindex}>
-            Reindex Library
-          </Button>
-          <Button disabled={props.busy} onClick={props.onClose}>
-            Close Library
-          </Button>
         </div>
       </Show>
     </section>

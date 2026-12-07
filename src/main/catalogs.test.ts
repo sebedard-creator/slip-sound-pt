@@ -11,7 +11,7 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   activateCatalog,
@@ -32,6 +32,7 @@ import {
   setCategory
 } from './db'
 import { reindexFolder } from './indexer'
+import { similarityCachePath, similarityIndexPath } from './similarityCache'
 
 vi.mock('./catalogReaders', () => ({
   readCatalog: async (filename: string, query: { folder: string }) => {
@@ -120,11 +121,13 @@ const libraryXml = (library: string, source: string): string =>
 let temp: string
 let root: string
 let storage: string
+let similarityRoot: string
 
 beforeEach(async () => {
   temp = await realpath(await mkdtemp(join(tmpdir(), 'phase1-catalog-')))
   root = join(temp, 'media')
   storage = join(temp, 'local')
+  similarityRoot = join(temp, 'similarity')
   await mkdir(root)
 })
 
@@ -154,7 +157,7 @@ describe('local professional catalogs', () => {
     }
   })
 
-  it('deletes only the selected catalog database, retaining audio and every other library', async () => {
+  it('deletes the selected catalog and similarity artifacts, retaining audio and every other library', async () => {
     const path = join(root, 'source.wav'),
       bytes = wave('<BWFXML/>')
     await writeFile(path, bytes)
@@ -170,7 +173,19 @@ describe('local professional catalogs', () => {
     const oldFilename = catalog.filename
     catalog.db.close()
     other.db.close()
-    await deleteCatalog(storage, root)
+    const index = similarityIndexPath(similarityRoot, oldFilename)
+    const cache = similarityCachePath(index)
+    const otherIndex = similarityIndexPath(similarityRoot, other.filename)
+    await mkdir(dirname(index), { recursive: true })
+    const partial = cache + '.1.11111111-1111-1111-1111-111111111111.partial'
+    for (const artifact of [index, index + '-wal', index + '-shm', cache, partial, otherIndex, similarityCachePath(otherIndex),
+      oldFilename + '.duplicates', oldFilename + '.duplicates-wal', oldFilename + '.duplicates-shm']) {
+      await writeFile(artifact, 'test artifact')
+    }
+    await deleteCatalog(storage, root, similarityRoot)
+    expect((await readdir(dirname(index))).sort()).toEqual([
+      basename(otherIndex), basename(similarityCachePath(otherIndex))
+    ])
     expect(
       (await readdir(storage)).filter((name) => name.startsWith(oldFilename.split(/[/\\]/).pop()!))
     ).toEqual([])
@@ -201,7 +216,7 @@ describe('local professional catalogs', () => {
     const filename = catalog.filename
     catalog.db.close()
     const before = await readFile(filename)
-    await expect(deleteCatalog(storage, join(root, '..', 'unregistered'))).rejects.toThrow(
+    await expect(deleteCatalog(storage, join(root, '..', 'unregistered'), similarityRoot)).rejects.toThrow(
       'not found'
     )
     expect((await readFile(filename)).equals(before)).toBe(true)
@@ -215,10 +230,43 @@ describe('local professional catalogs', () => {
     await mkdir(filename + '-wal')
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      await expect(deleteCatalog(storage, root)).rejects.toThrow()
+      await expect(deleteCatalog(storage, root, similarityRoot)).rejects.toThrow()
       expect((await readFile(filename)).subarray(0, 16).toString()).toBe('SQLite format 3\0')
     } finally {
       warning.mockRestore()
+    }
+  })
+
+  it('keeps the catalog registered if its similarity files cannot be safely removed', async () => {
+    const catalog = await activateCatalog(storage, root)
+    catalog.db.close()
+    const index = similarityIndexPath(similarityRoot, catalog.filename)
+    await mkdir(index, { recursive: true })
+    await expect(deleteCatalog(storage, root, similarityRoot)).rejects.toThrow('Invalid similarity index file')
+    expect(listCatalogs(storage).map(entry => entry.folder)).toEqual([root])
+  })
+
+  it('starts a fresh update after reconnecting a replacement directory at the original path', async () => {
+    const path = join(root, 'source.wav')
+    await writeFile(path, wave('<BWFXML/>', 'Original'))
+    const catalog = await activateCatalog(storage, root)
+    try {
+      const before = catalog.source.identity
+      await reindexFolder(catalog.db, root)
+      const row = searchSounds(catalog.db, { query: 'Original' })[0]
+      catalog.db.prepare('UPDATE sounds SET popularity=37 WHERE id=?').run(row.id)
+      await rename(root, join(temp, 'old-media'))
+      await mkdir(root)
+      await writeFile(path, wave('<BWFXML/>', 'Replacement'))
+
+      await reconnectCatalog(storage, catalog, root)
+      expect(catalog.source.identity).not.toBe(before)
+      expect(await catalogOnline(catalog.source)).toBe(true)
+      expect(await reindexFolder(catalog.db, root, undefined, catalog.source.identity)).toMatchObject({ complete: true, fileCount: 1 })
+      expect(searchSounds(catalog.db, { query: 'Replacement' })).toMatchObject([{ id: row.id, popularity: 37, missing: false }])
+      expect(searchSounds(catalog.db, { query: 'Original' })).toEqual([])
+    } finally {
+      catalog.db.close()
     }
   })
 

@@ -39,6 +39,7 @@ tar -xzf "$cache/downloads/$node_archive" -C toolchain
 export PATH="$build_root/toolchain/node-$node_version-darwin-x64/bin:$PATH"
 node --version
 npm ci --ignore-scripts --no-audit --no-fund
+npm rebuild sharp --no-audit --no-fund
 node node_modules/electron/install.js
 
 archives="$cache/source-archives"

@@ -1,10 +1,10 @@
 // Varispeed links speed and pitch. Source regions always use original seconds.
 export const MIN_VARISPEED = 0.01
-export const MAX_VARISPEED = 2
+export const MAX_VARISPEED = 3
 
 export function validateVarispeed(value: unknown = 1): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < MIN_VARISPEED || value > MAX_VARISPEED) {
-    throw new Error('Varispeed must be between -99% and +100% (0.01 to 2 times normal speed)')
+    throw new Error('Varispeed must be between -99% and +200% (0.01 to 3 times normal speed)')
   }
   return value
 }

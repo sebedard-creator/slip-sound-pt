@@ -41,7 +41,11 @@ venv/
 *.db
 *.db-wal
 *.db-shm
+*.search-cache
+*.search-cache.*.partial
 prefs.json
+api-keys.json
+api-keys.json.*
 processing-presets.json
 mcp-connection.json
 __pycache__/
