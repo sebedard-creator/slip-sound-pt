@@ -5,7 +5,8 @@ import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { openDatabase, insertSounds } from './db'
 import { indexedAudioFileVersion } from './audioSource'
-import { openSimilarityIndex, saveSignature } from './similarityCore'
+import { SimilarityRelink } from './similarityRelink'
+import { openSimilarityIndex, saveSignature, similarityIndexVersion, currentSimilarityCandidates } from './similarityCore'
 import { SimilarityResults, similarityPageRequest } from './similarityResults'
 import type { SimilarityScores } from './similarityRanking'
 
@@ -45,6 +46,34 @@ async function prepare(f?: Awaited<ReturnType<typeof fixture>>): Promise<Similar
   await result.build(f.scores, new AbortController().signal, async () => {}, () => {})
   return result
 }
+
+it('recovers legacy signatures after a relink without changing vectors or the ranking cache', async () => {
+  const f = await fixture(6)
+  const root = dirname(f.indexPath)
+  const path = join(root, 'source-1.wav')
+  const oldPath = join(root, 'old-volume', 'source-6.wav')
+  f.index.prepare('UPDATE signatures SET path=?,stamp=? WHERE id=6')
+    .run(oldPath, indexedAudioFileVersion(oldPath, '7', 'file-key-6'))
+  const before = f.index.prepare('SELECT * FROM signatures ORDER BY id').all()
+  const token = similarityIndexVersion(f.index)
+  const relink = new SimilarityRelink(f.catalog, f.index, root, '42', undefined, true)
+  const seed = { path, stamp: indexedAudioFileVersion(path, '7', 'file-key-1') }
+  expect(relink.accepts(1, seed, indexedAudioFileVersion(path, '42', 'file-key-1'))).toBe(true)
+  expect(relink.accepts(1, seed, indexedAudioFileVersion(path, '42', 'changed'))).toBe(false)
+  expect(relink.accepts(1, { ...seed, path: join(root, 'unrelated.wav') })).toBe(false)
+  f.writer.exec("UPDATE sounds SET file_key='changed' WHERE id=2; UPDATE sounds SET missing=1 WHERE id=3")
+  const restored = new SimilarityRelink(f.catalog, f.index, root, '43', undefined, false)
+  const candidate = currentSimilarityCandidates(f.catalog, f.index, '43', restored)
+  expect(await candidate(1)).toBe(path)
+  expect(await candidate(2)).toBeUndefined()
+  const result = new SimilarityResults(f.catalog, f.index, f.indexPath, '43', restored)
+  results.push(result)
+  await result.build(f.scores, new AbortController().signal, async () => {}, () => {})
+  const page = await result.page({ session: result.session })
+  expect(page.matches.map(match => match.row.id)).toEqual([1, 4, 5, 6])
+  expect(similarityIndexVersion(f.index)).toBe(token)
+  expect(f.index.prepare('SELECT * FROM signatures ORDER BY id').all()).toEqual(before)
+})
 
 it('pages all ranked results beyond 100 without duplicates or gaps, with direct first/last access', async () => {
   const result = await prepare()

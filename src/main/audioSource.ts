@@ -32,6 +32,11 @@ function audioFileStamp(path: string, device: string | bigint, key: string): str
   return `${path}:${device}:${key}`
 }
 
+export function indexedSourceVersion(parts: { path: string; file_key: string }[], device: string): string {
+  const values = parts.map(part => audioFileStamp(part.path, device, part.file_key))
+  return createHash('sha256').update(values.join('\n')).digest('hex')
+}
+
 export function indexedAudioFileVersion(path: string, device: string, key: string): string {
   return createHash('sha256').update(audioFileStamp(path, device, key)).digest('hex')
 }

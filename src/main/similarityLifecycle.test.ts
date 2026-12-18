@@ -1,6 +1,7 @@
 import { expect, it, vi, beforeEach } from 'vitest'
 import { EventEmitter } from 'node:events'
 import type { OpenCatalog } from './catalogs'
+import type { SimilarityRegionRequest } from '../shared/similarity'
 const state = vi.hoisted(() => ({ ready: vi.fn(), prepare: vi.fn(), worker: vi.fn() }))
 vi.mock('./similarityModel', () => ({ similarityModelReady: state.ready, prepareSimilarityModel: state.prepare,
   similarityModelBytes: (kind: string) => kind === 'text' ? 128713429 : 34302208 }))
@@ -42,9 +43,9 @@ class ControlledWorker extends EventEmitter {
   holdAnalysis = false
   private closing = false
   terminate = vi.fn(async () => 0)
-  messages: { id?: number; kind: string; request?: number | string }[] = []
-  current?: { id?: number; kind: string; request?: number | string }
-  postMessage(message: { id?: number; kind: string; request?: number | string }): void {
+  messages: { id?: number; kind: string; request?: number | string | SimilarityRegionRequest }[] = []
+  current?: { id?: number; kind: string; request?: number | string | SimilarityRegionRequest }
+  postMessage(message: { id?: number; kind: string; request?: number | string | SimilarityRegionRequest }): void {
     this.messages.push(message)
     if (message.kind === 'status') queueMicrotask(() => this.emit('message', { id: message.id, value: {
       phase: this.current?.kind === 'scan' ? 'analyze' : this.current?.kind.startsWith('search') ? 'search' : 'idle',
@@ -52,7 +53,7 @@ class ControlledWorker extends EventEmitter {
       done: 0, total: 0, reused: 0, failed: 0, message: 'Ready'
     } }))
     if (message.kind === 'reference-status') queueMicrotask(() => this.emit('message', { id: message.id, value: { available: this.analyzed, message: this.analyzed ? 'Ready' : 'This clip has not been analyzed yet.' } }))
-    if (message.kind === 'scan' || message.kind === 'search' || message.kind === 'search-text') this.current = message
+    if (message.kind === 'scan' || message.kind.startsWith('search')) this.current = message
     if (message.kind === 'close') this.closing = true
     if ((message.kind === 'stop' || message.kind === 'close') && this.current && !this.holdAnalysis) {
       const current = this.current; this.current = undefined
@@ -62,7 +63,7 @@ class ControlledWorker extends EventEmitter {
     }
     if (this.closing && !this.holdAnalysis) queueMicrotask(() => { this.connected = false; this.emit('close', 0) })
   }
-  send(message: { id?: number; kind: string; request?: number | string }, callback?: (error: null) => void): boolean { this.postMessage(message); callback?.(null); return true }
+  send(message: { id?: number; kind: string; request?: number | string | SimilarityRegionRequest }, callback?: (error: null) => void): boolean { this.postMessage(message); callback?.(null); return true }
   disconnect(): void { this.connected = false; this.postMessage({ kind: 'close' }) }
   finishAnalysis(): void { this.holdAnalysis = false; this.postMessage({ kind: 'stop' }) }
   finishQuery(): void {
@@ -183,6 +184,37 @@ it('refreshes library counts during model download without replacing its byte pr
   expect(status.done).toBe(10); expect(status.total).toBe(100)
   expect(worker.messages.some(message => message.kind === 'scan')).toBe(false)
   finish(); await pending; await engine.close()
+})
+
+it('queries an unindexed source region and resumes background scanning', async () => {
+  const worker = new ControlledWorker(); worker.analyzed = false
+  state.worker.mockImplementation(() => worker)
+  const engine = new SimilarityLab(catalog, '/private/similarity', '/ffmpeg', () => {})
+  const scanning = engine.scan(); await vi.waitFor(() => expect(worker.current?.kind).toBe('scan'))
+  const region = { id: 17, path: '/Audio/source.wav', region: { start: 1.000125, end: 1.500125 } }
+  const querying = engine.searchRegion(region)
+  await vi.waitFor(() => expect(worker.current?.kind).toBe('search-region'))
+  expect(worker.current?.request).toEqual(region)
+  expect(worker.messages.some(message => message.kind === 'reference-status')).toBe(false)
+  expect(state.prepare).toHaveBeenCalledWith(expect.any(String), expect.any(AbortSignal), expect.any(Function), 'audio')
+  worker.finishQuery(); await querying; await scanning
+  await vi.waitFor(() => expect(worker.messages.filter(message => message.kind === 'scan')).toHaveLength(2))
+  await engine.close()
+})
+
+it('cancels selected-region searches and rejects malformed bounds before starting native work', async () => {
+  const worker = new ControlledWorker(); state.worker.mockImplementation(() => worker)
+  const engine = new SimilarityLab(catalog, '/private/similarity', '/ffmpeg', () => {})
+  const request = { id: 17, path: '/Audio/source.wav', region: { start: 1, end: 2 } }
+  for (const region of [{ start: -1, end: 2 }, { start: 2, end: 1 }, { start: 0, end: Infinity }, { start: NaN, end: 2 }])
+    await expect(engine.searchRegion({ ...request, region })).rejects.toThrow('valid audio region')
+  await expect(engine.searchRegion({ ...request, path: '/Audio/bad\0.wav' })).rejects.toThrow('local reference')
+  expect(state.worker).not.toHaveBeenCalled()
+  const querying = engine.searchRegion(request)
+  await vi.waitFor(() => expect(worker.current?.kind).toBe('search-region'))
+  engine.cancelSearch()
+  await expect(querying).rejects.toThrow(/canceled/)
+  await engine.close()
 })
 
 it('searches from text without a selected audio reference, pausing and resuming the background scan', async () => {

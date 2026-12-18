@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { currentSimilarityCandidates, openSimilarityIndex, normalizeSignature, readSignature,
   saveSignature, similarityIndexVersion, type Signature } from './similarityCore'
 import { SimilarityRanking } from './similarityRanking'
-import { audioSourceVersion } from './audioSource'
+import { SimilarityRelink } from './similarityRelink'
+import { audioSourceVersion, indexedSourceVersion } from './audioSource'
 import { openDatabase } from './db'
 import { reindexFolder, sourceIdentity } from './indexer'
 import { SIMILARITY_DIMENSIONS } from '../shared/similarity'
@@ -115,8 +116,16 @@ it('ranks only current catalog signatures after single-file and split-channel re
 
   const [seed, single, group, member, old] = await Promise.all([seedPath, changed, left, right, legacy].map(analyzed))
   for (const signature of [seed, single, group, member, old]) saveSignature(db, signature)
+  // A remount changes the original device field even when all audio remains identical.
+  const priorDevice = String(BigInt(device) + 1n)
+  const part = (path: string) => catalog.prepare('SELECT path,file_key FROM sounds WHERE path=?').get(path) as { path: string; file_key: string }
+  const previous = { ...group, stamp: indexedSourceVersion([part(left), part(right)], priorDevice) }
+  saveSignature(db, previous)
+  const relink = new SimilarityRelink(catalog, db, media, String(device), priorDevice + ':1:1')
+  expect(relink.accepts(group.id, previous, await audioSourceVersion(left))).toBe(true)
+  expect(relink.accepts(group.id, previous, 'different')).toBe(false)
   const ranking = new SimilarityRanking(db, cache)
-  const candidate = currentSimilarityCandidates(catalog, db, String(device))
+  const candidate = currentSimilarityCandidates(catalog, db, String(device), relink)
   const signal = new AbortController().signal
   const results = async (): Promise<number[]> =>
     (await ranking.rank(seed, 3, signal, () => {}, async () => {}, async id => !!await candidate(id))).map(match => match.id)
@@ -125,6 +134,7 @@ it('ranks only current catalog signatures after single-file and split-channel re
   // Change only the non-primary channel. The primary file key remains unchanged.
   await Promise.all([writeSound(changed, 200), writeSound(right, 300)])
   expect((await reindexFolder(catalog, media)).complete).toBe(true)
+  expect(relink.accepts(group.id, previous, await audioSourceVersion(left))).toBe(false)
   catalog.prepare('UPDATE sounds SET file_key=NULL WHERE id=?').run(old.id)
   expect(await results()).toEqual([old.id])
 

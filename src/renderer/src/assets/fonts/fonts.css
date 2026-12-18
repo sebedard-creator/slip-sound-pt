@@ -1,5 +1,14 @@
 /* Self-hosted from Google Fonts (OFL). Latin + Latin Extended subsets only. */
 
+/* FX labels — @fontsource/space-grotesk 5.3.1 */
+@font-face {
+  font-family: 'Space Grotesk';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('./space-grotesk-latin-700-normal.woff2') format('woff2');
+}
+
 /* latin-ext */
 @font-face {
   font-family: 'Inter';

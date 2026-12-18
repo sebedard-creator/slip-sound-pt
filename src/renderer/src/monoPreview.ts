@@ -2,8 +2,8 @@ import { monoMixGain } from '../../shared/mono'
 
 // Route discrete channels explicitly: Web Audio's speaker downmix otherwise
 // weights surround channels differently and may omit LFE.
-export function connectPreviewOutput(source: AudioBufferSourceNode, output: AudioNode, sumToMono: boolean): () => void {
-  const channels = source.buffer!.numberOfChannels
+export function connectPreviewOutput(source: AudioNode, output: AudioNode, sumToMono: boolean,
+  channels = (source as AudioBufferSourceNode).buffer!.numberOfChannels): () => void {
   if (!sumToMono || channels === 1) {
     source.connect(output)
     return () => source.disconnect()

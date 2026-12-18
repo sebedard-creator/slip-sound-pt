@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, existsSync } from 'fs'
 
 interface Prefs {
   mcpEnabled?: boolean
+  proToolsAsciiFilenames?: boolean
 }
 
 function storePath(): string {
@@ -39,4 +40,16 @@ export function setMcpEnabled(enabled: boolean): void {
   const prefs = load()
   prefs.mcpEnabled = enabled
   save(prefs)
+}
+
+export function getProToolsAsciiFilenames(): boolean {
+  return load().proToolsAsciiFilenames === true
+}
+
+export function setProToolsAsciiFilenames(enabled: boolean): boolean {
+  if (typeof enabled !== 'boolean') throw new Error('Choose whether to simplify Pro Tools filenames.')
+  const prefs = load()
+  prefs.proToolsAsciiFilenames = enabled
+  save(prefs)
+  return enabled
 }

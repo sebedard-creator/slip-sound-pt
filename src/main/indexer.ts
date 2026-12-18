@@ -32,22 +32,42 @@ export function sameSourceIdentity(left: string, right: string): boolean {
   return difference > -1000n && difference < 1000n
 }
 
-const sourceProbes = new WeakMap<object, Promise<boolean>>()
+export function identityDifferences(saved: string, observed: string): string[] {
+  const previous = saved.split(':')
+  const current = observed.split(':')
+  return ['device number', 'folder ID', 'folder creation time'].filter((_, i) => previous[i] !== current[i])
+}
 
-// Shared by catalog browsing and the analysis worker without importing catalog-worker orchestration.
-export async function catalogOnline(source: { folder: string; identity: string; openedAt?: number }): Promise<boolean> {
+type Source = { folder: string; identity: string; openedAt?: number }
+const sourceProbes = new WeakMap<Source, Promise<string | null>>()
+
+export async function libraryOfflineReason(source: Source): Promise<string | null> {
   let probe = sourceProbes.get(source)
   if (!probe) {
     probe = access(source.folder, constants.R_OK | constants.X_OK)
       .then(() => sourceIdentity(source.folder))
-      .then(identity => sameSourceIdentity(identity.key, source.identity), () => false)
+      .then(identity => sameSourceIdentity(identity.key, source.identity) ? null :
+        'The folder is accessible, but its disk or folder identity has changed. Changed: ' +
+        identityDifferences(source.identity, identity.key).join(', ') + '.')
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'EACCES' || error.code === 'EPERM')
+          return 'Access denied. Allow Slip Sound PT to read this folder, then retry.'
+        if (error.code === 'ENOENT') return 'The saved folder path was not found.'
+        return 'Cannot read the library folder. ' + (error.code || error.message)
+      })
       .finally(() => sourceProbes.delete(source))
     sourceProbes.set(source, probe)
   }
   let timeout: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([probe, new Promise<boolean>(resolve => { timeout = setTimeout(() => resolve(false), 2000) })])
+    return await Promise.race([probe, new Promise<string>(resolve => {
+      timeout = setTimeout(() => resolve('The library drive took too long to respond. Retry when it is ready.'), 2000)
+    })])
   } finally { clearTimeout(timeout) }
+}
+
+export async function catalogOnline(source: Source): Promise<boolean> {
+  return (await libraryOfflineReason(source)) === null
 }
 
 const UPDATE_KEY = 'library-update'

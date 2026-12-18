@@ -11,6 +11,7 @@ import type {
 } from '../../preload/index'
 import WaveformPreview, { WaveformApi } from './components/WaveformPreview'
 import HelpModal from './components/HelpModal'
+import { isVerb, type Verb } from '../../shared/verb'
 import SettingsModal from './components/SettingsModal'
 import MetadataEditor from './components/MetadataEditor'
 import BatchMetadataEditor from './components/BatchMetadataEditor'
@@ -51,6 +52,11 @@ import { validateClipGainDb } from '../../shared/clipGain'
 import type { WebAudioAsset } from '../../shared/webSounds'
 import { readSearchHistory, withRecentSearch, writeSearchHistory, type SearchHistoryEntry } from './searchHistory'
 import type { SourceSyncPoint } from '../../shared/syncPoint'
+import { formatRegionTime } from '../../shared/regionTime'
+
+function similarityRegionLabel(region: TransferRegion): string {
+  return `${formatRegionTime(region.start)} – ${formatRegionTime(region.end)}`
+}
 
 function formatDuration(d?: number | null): string {
   if (d === null || d === undefined || !Number.isFinite(d) || d < 0) return '-'
@@ -166,9 +172,25 @@ function MainWorkstation(): JSX.Element {
       window.removeEventListener('focus', refreshSession)
     })
   })
+  const [verbEnabled, setVerbEnabled] = createSignal(false)
+  const [verbPreset, setVerbPreset] = createSignal<Verb>((() => {
+    try {
+      const value = localStorage.getItem('slipsound:verb')
+      if (isVerb(value)) return value
+    } catch { /* Storage is optional. */ }
+    return 'small'
+  })())
+  const verb = (): Verb | undefined => verbEnabled() ? verbPreset() : undefined
+  function selectVerb(preset: Verb): void {
+    setVerbPreset(preset)
+    try { localStorage.setItem('slipsound:verb', preset) } catch { /* Keep the session choice. */ }
+  }
+  const [phat, setPhat] = createSignal(false)
   const [sumToMono, setSumToMono] = createSignal(false)
   const [exportAsRegion, setExportAsRegion] = createSignal(true)
   const [varispeed, setVarispeed] = createSignal(1)
+  const [preservePitch, setPreservePitch] = createSignal(localStorage.getItem('slipsound:preserve-pitch') === 'true')
+  createEffect(() => localStorage.setItem('slipsound:preserve-pitch', String(preservePitch())))
   const storedSortColumn = localStorage.getItem('slipsound:sortby')
   const [sortBy, setSortBy] = createSignal<SortColumn>(
     SOUND_TABLE_COLUMNS.find((column) => column.id === storedSortColumn)?.id ?? 'filename'
@@ -181,7 +203,7 @@ function MainWorkstation(): JSX.Element {
     total: number; more: boolean; counting: boolean; scroll: number; rate: number; gain: number; dirty: boolean }
   type SimilarView = { request: number; normal: NormalView; matches: SimilarityMatch[];
     pending: boolean; indexed?: number; sortBy?: SortColumn; sortDir: SortDir } &
-    ({ kind: 'audio'; seed: SoundRow } | { kind: 'text'; text: string; executed: boolean;
+    ({ kind: 'audio'; seed: SoundRow; region?: TransferRegion } | { kind: 'text'; text: string; executed: boolean;
       page?: SimilarityPageInfo; ranks?: Map<number, number>; orderDirty?: boolean })
   const [similarity, setSimilarity] = createSignal<SimilarView>()
   const audioSimilarity = createMemo(() => similarity()?.kind === 'audio')
@@ -311,10 +333,12 @@ function MainWorkstation(): JSX.Element {
     window.addEventListener('keydown', onSearchShortcut, true)
     window.addEventListener('keydown', onSpotShortcut, true)
     window.addEventListener('keydown', onSyncPointShortcut, true)
+    window.addEventListener('keydown', onPlaybackShortcut, true)
     onCleanup(() => window.removeEventListener('keydown', onKeyDown))
     onCleanup(() => window.removeEventListener('keydown', onSearchShortcut, true))
     onCleanup(() => window.removeEventListener('keydown', onSpotShortcut, true))
     onCleanup(() => window.removeEventListener('keydown', onSyncPointShortcut, true))
+    onCleanup(() => window.removeEventListener('keydown', onPlaybackShortcut, true))
   })
 
   async function refreshRecent(): Promise<void> {
@@ -378,6 +402,15 @@ function MainWorkstation(): JSX.Element {
       return catalog
     })
   }
+  async function reconnectLibrary(path: string): Promise<void> {
+    if (libraryBusy()) return
+    if (folder()?.folder !== path) {
+      await changeCatalog(() => window.api.openFolder(path))
+      if (folder()?.folder !== path || libraryBusy()) return
+    }
+    await browseCatalog(() => window.api.reconnectFolder(path))
+  }
+
   const pickFolder = (): Promise<void> => browseCatalog(window.api.pickAndOpenFolder)
   const openRecent = (path: string): Promise<void> =>
     browseCatalog(() => window.api.openFolder(path))
@@ -462,7 +495,9 @@ function MainWorkstation(): JSX.Element {
   const similarityUnavailable = (): boolean => !audioSimilarity() && (!mediaAvailable(selectedRow()) || libraryBusy() || !similarityReference().available)
   const similarityHint = (): string => {
     const mode = similarity()
-    if (mode?.kind === 'audio') return `CLAP Audio Signature ON — Find sounds similar to ${mode.seed.filename} using its saved audio signature, independently of metadata. Click to return to normal search.`
+    if (mode?.kind === 'audio') return mode.region
+      ? `CLAP Audio Signature ON — Find sounds similar to ${mode.seed.filename}, source region ${similarityRegionLabel(mode.region)}. Only this region was analyzed; saved whole-file signatures stay unchanged. Click to return to normal search.`
+      : `CLAP Audio Signature ON — Find sounds similar to ${mode.seed.filename} using its saved audio signature, independently of metadata. Click to return to normal search.`
     const reference = similarityReference()
     return `CLAP Audio Signature — Find sounds similar to the selected clip using its saved audio signature, independently of metadata.${reference.available ? '' : ` ${reference.message}`}`
   }
@@ -531,18 +566,21 @@ function MainWorkstation(): JSX.Element {
     if (seed && !similarityUnavailable()) await findSimilar(seed)
   }
 
-  async function findSimilar(seed: SoundRow): Promise<void> {
+  async function findSimilar(seed: SoundRow, region?: TransferRegion): Promise<void> {
     const catalog = folder(), previous = similarity()
     if (!catalog || !mediaAvailable(seed) || libraryBusy() || previous?.pending) return
     const request = ++similarityRequest
     const normal = captureNormalView()
-    showSimilarity({ kind: 'audio', request, seed, normal, matches: [], pending: true, indexed: previous?.indexed, sortDir: 'desc' }, 'Finding similar sounds…')
+    showSimilarity({ kind: 'audio', request, seed, region, normal, matches: [], pending: true, indexed: previous?.indexed, sortDir: 'desc' },
+      region ? 'Analyzing selected region and finding similar sounds…' : 'Finding similar sounds…')
     try {
-      const response = await window.api.searchSimilarity(seed.id)
+      const response = region
+        ? await window.api.searchSimilarityRegion({ id: seed.id, path: seed.path, region })
+        : await window.api.searchSimilarity(seed.id)
       if (similarity()?.request !== request || folder()?.folder !== catalog.folder) return
       setSimilarity(mode => mode ? { ...mode, matches: response.matches, pending: false } : mode)
       setSimilarityMessage(''); applySimilarityOrder()
-      rememberSearch({ kind: 'similarity', folder: catalog.folder, path: seed.path, filename: seed.filename })
+      rememberSearch({ kind: 'similarity', folder: catalog.folder, path: seed.path, filename: seed.filename, ...(region ? { region } : {}) })
       if (listContainer) listContainer.scrollTop = 0
     } catch (error) {
       if (similarity()?.request !== request) return
@@ -740,7 +778,7 @@ function MainWorkstation(): JSX.Element {
         if (folder() !== catalog || searchSeq !== generation || similarity() !== mode || webSearch() ||
             showLibraries() || searchInteraction() || showSettings() || showHelp() || libraryBusy()) return
         if (!seed || !mediaAvailable(seed)) throw new Error('The reference sound is no longer available in this library.')
-        await findSimilar(seed)
+        await findSimilar(seed, entry.region)
       } catch (error) {
         showToast({ type: 'error', title: 'Similarity history unavailable', message: error instanceof Error ? error.message : String(error) })
       }
@@ -761,8 +799,8 @@ function MainWorkstation(): JSX.Element {
 
   const historyMenuItems = (): MenuItem[] => searchHistory().map((entry, index) => ({
     id: `search-history-item-${index}`,
-    label: typeof entry === 'string' ? entry : entry.kind === 'clap-text' ? `CLAP: ${entry.query}` : `Similar: ${entry.filename}`,
-    title: typeof entry === 'string' ? entry : entry.kind === 'clap-text' ? `CLAP Text Search: ${entry.query} · ${entry.folder}` : `Find Similar to ${entry.filename} · ${entry.folder}`,
+    label: typeof entry === 'string' ? entry : entry.kind === 'clap-text' ? `CLAP: ${entry.query}` : `Similar: ${entry.filename}${entry.region ? ` · ${similarityRegionLabel(entry.region)}` : ''}`,
+    title: typeof entry === 'string' ? entry : entry.kind === 'clap-text' ? `CLAP Text Search: ${entry.query} · ${entry.folder}` : `Find Similar to ${entry.filename}${entry.region ? ` · ${similarityRegionLabel(entry.region)}` : ''} · ${entry.folder}`,
     icon: typeof entry === 'string' ? undefined : entry.kind === 'clap-text' ? ClapTextSearchIcon : Fingerprint,
     onClick: () => { void runHistorySearch(entry) }
   }))
@@ -1041,6 +1079,8 @@ function MainWorkstation(): JSX.Element {
     const m = rowMenu()
     if (!m) return []
     const one = m.targets.length === 1 ? m.targets[0] : null
+    const selection = waveApi?.getSelection?.()
+    const region = one && selection?.path === one.path ? selection.region : undefined
     const n = m.targets.length
     const paths = m.targets.map((r) => r.path)
     return [
@@ -1062,6 +1102,13 @@ function MainWorkstation(): JSX.Element {
         get title(): string { return one ? similarityReference().message : 'Select one sound to find similar audio.' },
         get disabled(): boolean { return !one || !mediaAvailable(one) || libraryBusy() || !similarityReference().available },
         onClick: () => { if (one) void findSimilar(one) }
+      },
+      {
+        id: 'row-menu-similarity-region', label: 'Find Similar from Selection…', icon: Fingerprint,
+        disabled: !one || !region || !mediaAvailable(one) || libraryBusy() || similarity()?.pending === true,
+        title: region ? `Analyze only source region ${similarityRegionLabel(region)}; playback effects are excluded.`
+          : 'Select a region in this sound’s waveform first.',
+        onClick: () => { if (one && region) void findSimilar(one, region) }
       },
       {
         id: 'row-menu-clear-sync-point',
@@ -1236,7 +1283,7 @@ function MainWorkstation(): JSX.Element {
       const initialTarget = autoSpot ? window.api.proToolsSpotTarget() : undefined
       // An empty/cancelled search will not await this read-only inspection.
       void initialTarget?.catch(() => {})
-      const mono = sumToMono(), handles = exportAsRegion()
+      const mono = sumToMono(), fat = phat(), room = verb(), handles = exportAsRegion()
       const gainDb = validateClipGainDb(macro.clipGainDb)
       setMacroClipGainDb(gainDb)
       const pending = submitSearch()
@@ -1246,7 +1293,7 @@ function MainWorkstation(): JSX.Element {
       const isCurrent = (): boolean => macroVersion === macroRunVersion && generation === searchSeq && signature === searchSignature() &&
         folder() === catalog && !webSearch() && !showLibraries() && !searchInteraction() &&
         !showHelp() && !showSettings() && !metadataEditor() && !batchMetadataEditor() &&
-        sumToMono() === mono && exportAsRegion() === handles && varispeed() === 1 && macroClipGainDb() === gainDb
+        verb() === room && phat() === fat && sumToMono() === mono && exportAsRegion() === handles && varispeed() === 1 && macroClipGainDb() === gainDb
       void pending.then(async rows => {
         if (!autoSpot || !initialTarget || !rows || !isCurrent() || directSpotBusy() || proToolsProgress()) return
         const winner = shuffleSeed() === undefined ? rows[0] : (await window.api.search(rankingParams))[0]
@@ -1260,7 +1307,7 @@ function MainWorkstation(): JSX.Element {
           return
         }
         await spotSound(winner, { sourcePath: winner.path, region: macro.spotRegion ?? null, varispeed: 1,
-          clipGainDb: gainDb, sumToMono: mono, preserveHandles: handles }, { initialTarget, isCurrent })
+          clipGainDb: gainDb, verb: room, phat: fat, sumToMono: mono, preserveHandles: handles }, { initialTarget, isCurrent })
       }).catch(error => {
         if (isCurrent()) showToast({ type: 'error', title: 'Automatic Spot failed', message: String(error) })
       })
@@ -1317,14 +1364,24 @@ function MainWorkstation(): JSX.Element {
     waveApi?.addSyncPoint?.()
   }
 
+  function onPlaybackShortcut(e: KeyboardEvent): void {
+    if (e.defaultPrevented || e.isComposing || e.code !== 'Space' ||
+        e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || isTextEntry(document.activeElement)) return
+    if (showSettings() || showHelp() || searchInteraction() || metadataEditor() ||
+        batchMetadataEditor() || proToolsProgress()) return
+    if (!webSearch() && (showLibraries() || !folder())) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (!e.repeat) waveApi?.togglePlay()
+  }
+
   function onKeyDown(e: KeyboardEvent): void {
     if (showSettings() || showHelp() || searchInteraction() || metadataEditor() || batchMetadataEditor()) return
     const active = document.activeElement
     const isInput = isTextEntry(active)
     if (webSearch()) {
       if (showHelp() || showSettings() || proToolsProgress()) return
-      if (!isInput && e.code === 'Space') { e.preventDefault(); waveApi?.togglePlay() }
-      else if (!isInput) webApi?.onKeyDown(e)
+      if (!isInput) webApi?.onKeyDown(e)
       return
     }
     if (showLibraries() || !folder()) return
@@ -1396,9 +1453,6 @@ function MainWorkstation(): JSX.Element {
     } else if (e.key === 'End' && !isInput) {
       e.preventDefault()
       if (!e.repeat) void jumpToBoundary('end')
-    } else if (e.code === 'Space' && !isInput) {
-      e.preventDefault()
-      waveApi?.togglePlay()
     }
   }
 
@@ -1424,7 +1478,7 @@ function MainWorkstation(): JSX.Element {
         catalogFolder: folder()!.folder, selection: sounds.map(sound => ({ id: sound.id, path: sound.path })),
         sortBy: sortBy(), sortDir: sortDir(), shuffleSeed: shuffleSeed(),
         preserveSelectionOrder: !!similarity(),
-        varispeed: varispeed(), clipGainDb: macroClipGainDb(), sumToMono: sumToMono(), preserveHandles: exportAsRegion()
+        varispeed: varispeed(), preservePitch: preservePitch(), clipGainDb: macroClipGainDb(), verb: verb(), phat: phat(), sumToMono: sumToMono(), preserveHandles: exportAsRegion()
       })
       return
     }
@@ -1434,9 +1488,10 @@ function MainWorkstation(): JSX.Element {
         sourcePath: row.path,
         region,
         varispeed: varispeed(),
+        preservePitch: preservePitch(),
         clipGainDb: internet ? 0 : macroClipGainDb(),
         ...(internet ? { webSoundId: internet.sound.id } : {}),
-        sumToMono: sumToMono(),
+        verb: verb(), phat: phat(), sumToMono: sumToMono(),
         preserveHandles: exportAsRegion()
       })
   }
@@ -1618,10 +1673,6 @@ function MainWorkstation(): JSX.Element {
         filtersDisabled={!!similarity()}
         hasActiveFilters={hasActiveFilters()}
         onOpenFolder={pickFolder}
-        onCloseFolder={() => void closeLibrary()}
-
-        onOpenSettings={() => setShowSettings(true)}
-
         onClearFilters={clearFilters}
         onSetChannels={(ch) => setChannels(ch)}
       />
@@ -1631,6 +1682,7 @@ function MainWorkstation(): JSX.Element {
             libraries={recent()}
             current={folder()}
             busy={libraryBusy()}
+            onReconnect={(path) => void reconnectLibrary(path)}
             onAdd={() => void pickFolder()}
             onOpen={(path) => void openRecent(path)}
             onRemove={(path) => void removeRecent(path)}
@@ -1785,21 +1837,34 @@ function MainWorkstation(): JSX.Element {
             loopPlayback={loopPlayback()}
             earProtection={earProtection()}
             onToggleEarProtection={toggleEarProtection}
+            verb={verb()}
+            phat={phat()}
             sumToMono={sumToMono()}
             varispeed={varispeed()}
+            preservePitch={preservePitch()}
+            onTogglePreservePitch={() => setPreservePitch(value => !value)}
             onVarispeedChange={setVarispeed}
             resizeSpace={webSearch() ? webWorkspace : libraryWorkspace}
             row={activePreviewRow()}
             selectedCount={webSearch() ? webAsset() ? 1 : 0 : multiSelected().size > 0 ? multiSelected().size : selectedRow() ? 1 : 0}
             onApi={(api) => (waveApi = api)}
             onPlaybackStarted={markListened}
+            onFindSimilarRegion={webSearch() ? undefined : (row, region) => void findSimilar(row, region)}
+            findSimilarBusy={libraryBusy() || similarity()?.pending === true}
             onSyncPointChange={webSearch() ? undefined : changeSyncPoint}
             syncPointBusy={syncPointSaving() || libraryBusy()}
             onDirectSpot={directSpotSupported ? (region) => void directSpot(region) : undefined}
             directSpotBusy={directSpotBusy()}
           />
+      </Show>
         {/* Workstation Bottom Status Bar */}
         <WorkstationStatusBar
+          phat={phat()}
+          verb={verb()}
+          verbPreset={verbPreset()}
+          onToggleVerb={() => setVerbEnabled(value => !value)}
+          onSelectVerb={selectVerb}
+          onTogglePhat={() => setPhat(value => !value)}
           spectral={spectral()}
           onToggleSpectral={toggleSpectral}
           folder={webSearch() ? { folder: 'Internet', count: webCount() } : folder()}
@@ -1817,11 +1882,12 @@ function MainWorkstation(): JSX.Element {
           loopPlayback={loopPlayback()}
           onToggleLoopPlayback={toggleLoopPlayback}
           onOpenHelp={() => setShowHelp(true)}
+          onOpenSettings={() => setShowSettings(true)}
           onOpenLibraries={webSearch() ? undefined : browseLocalLibraries}
+          onCloseLibrary={webSearch() ? undefined : () => void closeLibrary()}
           libraryBusy={libraryBusy()}
-          selectedRow={webSearch() ? webAsset()?.row ?? null : selectedRow()}
+          selectedRow={webSearch() ? webAsset()?.row ?? null : showLibraries() ? null : selectedRow()}
         />
-      </Show>
 
       <ContextMenu
         id="row-context-menu"

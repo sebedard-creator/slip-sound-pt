@@ -11,7 +11,8 @@ import { readMediaNameFields } from './mediaNaming'
 import ffmpegPath from 'ffmpeg-static'
 import { parseAudioHeader, readAudioMeta } from './audioMeta'
 import { monoFilters, validateSumToMono } from '../shared/mono'
-import { validateVarispeed, varispeedFilters, varispeedSuffix } from '../shared/varispeed'
+import { validatePreservePitch, validateVarispeed, varispeedFilters, varispeedSuffix } from '../shared/varispeed'
+import { renderTimeStretch } from './timeStretchRender'
 
 export type ExportFormat = 'wav' | 'ogg'
 export type BitDepth = 16 | 24 | 32
@@ -24,7 +25,7 @@ export async function exportNamedAudio(
 ): Promise<string> {
   const fields = await readMediaNameFields(params.sourcePath, inherited)
   const effects =
-    varispeedSuffix(validateVarispeed(params.varispeed)) +
+    varispeedSuffix(validateVarispeed(params.varispeed), validatePreservePitch(params.preservePitch)) +
     (validateSumToMono(params.sumToMono) ? '__mono' : '')
   const stage = await mkdtemp(join(destination, '.slip-export-'))
   const output = join(stage, `audio.${params.format}`)
@@ -76,6 +77,7 @@ export interface ExportParams {
   start?: number
   end?: number
   varispeed?: number
+  preservePitch?: boolean
   sumToMono?: boolean
 }
 
@@ -103,7 +105,7 @@ function trimFilter(start?: number, end?: number): string[] {
   return [`atrim=${bounds.filter(Boolean).join(':')}`, 'asetpts=PTS-STARTPTS']
 }
 
-function buildArgs(params: ExportParams, filters: string[], source?: SplitAudioSource): string[] {
+function buildArgs(params: ExportParams, filters: string[], source?: SplitAudioSource, input?: string[]): string[] {
   const {
     sourcePath,
     destPath,
@@ -114,7 +116,7 @@ function buildArgs(params: ExportParams, filters: string[], source?: SplitAudioS
     start,
     end
   } = params
-  const args = ['-y', '-nostdin', ...audioInputs(sourcePath, source), '-vn']
+  const args = ['-y', '-nostdin', ...(input ?? audioInputs(sourcePath, source)), '-vn']
 
   if (filters.length > 0 || source)
     args.push(...audioMapping(source, [...trimFilter(start, end), ...filters]))
@@ -167,14 +169,31 @@ function runFfmpeg(args: string[]): Promise<string> {
 
 export async function exportRegion(params: ExportParams): Promise<void> {
   const rate = validateVarispeed(params.varispeed)
+  const preservePitch = validatePreservePitch(params.preservePitch)
   const mono = validateSumToMono(params.sumToMono)
   const filters: string[] = []
+  const source = await splitAudioSource(params.sourcePath)
+  if (preservePitch && rate !== 1) {
+    const info = await sourceAudioMeta(params.sourcePath)
+    const bin = getFfmpegPath()
+    if (!bin) throw new Error('ffmpeg binary not found')
+    const channels = mono ? 1 : info.channels
+    const decodeFilters = [...trimFilter(params.start, params.end), ...(mono ? monoFilters(info.channels) : []),
+      `aresample=${params.sampleRate}`]
+    const encode = buildArgs({ ...params, start: undefined, end: undefined }, [], undefined,
+      ['-f', 'f32le', '-ar', String(params.sampleRate), '-ac', String(channels), '-i', 'pipe:0'])
+    await renderTimeStretch({ ffmpeg: bin, decodeArgs: ['-hide_banner', '-nostdin', '-v', 'error',
+      ...audioInputs(params.sourcePath, source), ...audioMapping(source, decodeFilters),
+      '-vn', '-sn', '-dn', '-c:a', 'pcm_f32le', '-f', 'f32le', 'pipe:1'],
+      encodeArgs: encode, sampleRate: params.sampleRate, channels, rate })
+    return
+  }
   if (mono || rate !== 1) {
     const info = await sourceAudioMeta(params.sourcePath)
     if (mono) filters.push(...monoFilters(info.channels))
     filters.push(...varispeedFilters(rate, info.sampleRate, params.sampleRate))
   }
-  await runFfmpeg(buildArgs(params, filters, await splitAudioSource(params.sourcePath)))
+  await runFfmpeg(buildArgs(params, filters, source))
 }
 
 // The fast header reader does not cover every supported container (e.g. AIFF).

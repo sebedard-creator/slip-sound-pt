@@ -1,3 +1,4 @@
+import type { SimilarityRelink } from './similarityRelink'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { buildOrderByClause, getSoundByPath } from './db'
@@ -29,18 +30,22 @@ export class SimilarityResults {
   private orderKey?: string
   private total = 0
   private currentPath: ReturnType<typeof currentSimilarityCandidates>
-  constructor(private catalog: DatabaseSync, private index: DatabaseSync, indexPath: string, private device?: string) {
+  constructor(private catalog: DatabaseSync, private index: DatabaseSync, indexPath: string, private device?: string, relink?: SimilarityRelink) {
     if (!(catalog.prepare('PRAGMA database_list').all() as { name: string }[]).some(db => db.name === 'clap_index')) {
       catalog.prepare('ATTACH DATABASE ? AS clap_index').run(indexPath)
       catalog.exec('PRAGMA temp_store=MEMORY')
     }
-    catalog.function('clap_file_version', { deterministic: true }, (path, key) =>
-      device && typeof path === 'string' && typeof key === 'string' ? indexedAudioFileVersion(path, device, key) : null)
+    catalog.function('clap_matches', { deterministic: true }, (path, key, oldPath, stamp) => {
+      if (!device || typeof path !== 'string' || typeof key !== 'string' ||
+          typeof oldPath !== 'string' || typeof stamp !== 'string') return 0
+      return Number(relink ? relink.single(path, key, oldPath, stamp)
+        : path === oldPath && indexedAudioFileVersion(path, device, key) === stamp)
+    })
     this.drop()
     catalog.exec(`CREATE TEMP TABLE clap_scored(id INTEGER PRIMARY KEY,score REAL NOT NULL,fingerprint TEXT NOT NULL);
       CREATE TEMP TABLE clap_results(id INTEGER PRIMARY KEY,path TEXT NOT NULL,score REAL NOT NULL,fingerprint TEXT NOT NULL);
       CREATE TEMP TABLE clap_order(position INTEGER PRIMARY KEY,sound_id INTEGER NOT NULL UNIQUE);`)
-    this.currentPath = currentSimilarityCandidates(catalog, index, device)
+    this.currentPath = currentSimilarityCandidates(catalog, index, device, relink)
   }
   private assertOpen(): void { if (this.closed) throw new Error('This CLAP search expired. Run the description again.') }
   private drop(): void {
@@ -60,13 +65,15 @@ export class SimilarityResults {
         SELECT r.id,s.path,r.score,r.fingerprint FROM temp.clap_scored r
         JOIN sounds s ON s.id=r.id JOIN clap_index.signatures sig ON sig.id=r.id
         LEFT JOIN sound_groups g ON g.primary_path=s.path
-        WHERE coalesce(s.missing,0)=0 AND sig.path=s.path AND sig.fingerprint=r.fingerprint
+        WHERE coalesce(s.missing,0)=0 AND sig.fingerprint=r.fingerprint
           AND NOT EXISTS(SELECT 1 FROM sound_members sm WHERE sm.path=s.path)
-          AND CASE WHEN g.version IS NOT NULL THEN sig.stamp=g.version
-            WHEN ?=1 AND nullif(s.file_key,'') IS NOT NULL THEN sig.stamp=clap_file_version(s.path,s.file_key) ELSE 1 END`)
+          AND CASE WHEN g.version IS NOT NULL THEN 1
+            WHEN ?=1 AND nullif(s.file_key,'') IS NOT NULL THEN clap_matches(s.path,s.file_key,sig.path,sig.stamp) ELSE 1 END`)
         .run(this.device ? 1 : 0)
       const legacy = this.catalog.prepare(`SELECT r.id FROM temp.clap_results r JOIN sounds s ON s.id=r.id
-        LEFT JOIN sound_groups g ON g.primary_path=s.path WHERE g.version IS NULL AND (?=0 OR nullif(s.file_key,'') IS NULL)`)
+        JOIN clap_index.signatures sig ON sig.id=r.id LEFT JOIN sound_groups g ON g.primary_path=s.path
+        WHERE (g.version IS NOT NULL AND (g.version<>sig.stamp OR sig.path<>s.path))
+          OR (g.version IS NULL AND (?=0 OR nullif(s.file_key,'') IS NULL))`)
         .all(this.device ? 1 : 0) as { id: number }[]
       const remove = this.catalog.prepare('DELETE FROM temp.clap_results WHERE id=?')
       for (let i = 0; i < legacy.length; i++) {
@@ -116,7 +123,7 @@ export class SimilarityResults {
       this.assertOpen()
       const saved = signature.get(entry.id) as { path: string; fingerprint: string } | undefined
       const row = path && getSoundByPath(this.catalog, path)
-      if (!row || row.id !== entry.id || path !== entry.path || saved?.path !== entry.path || saved.fingerprint !== entry.fingerprint)
+      if (!row || row.id !== entry.id || path !== entry.path || saved?.fingerprint !== entry.fingerprint)
         throw new Error('Ranked audio changed since this search. Run the CLAP description again.')
       matches.push({ row, score: entry.score, position: entry.position - 1 })
     }

@@ -1,6 +1,6 @@
-import { createSignal, onMount, onCleanup, Show } from 'solid-js'
+import { Show } from 'solid-js'
 import type { JSX } from 'solid-js'
-import { FolderOpen, X, Settings, Folder, FilterX } from 'lucide-solid'
+import { FolderOpen, Folder, FilterX } from 'lucide-solid'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import { IconButton } from '../ui/IconButton'
 import { Button } from '../ui/Button'
@@ -15,14 +15,11 @@ export interface WorkstationMenuBarProps {
   filtersDisabled?: boolean
   hasActiveFilters: boolean
   onOpenFolder: () => void
-  onCloseFolder: () => void
-  onOpenSettings: () => void
   onClearFilters: () => void
   onSetChannels: (ch: string) => void
 }
 
 export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
-  const [fileMenuOpen, setFileMenuOpen] = createSignal(false)
   const sessionLabel = (): string => {
     if (!props.sessionPath) return 'No Pro Tools session'
     return props.sessionPath
@@ -33,91 +30,15 @@ export function WorkstationMenuBar(props: WorkstationMenuBarProps) {
       .join(' / ')
       .replace(/\.ptx$/i, '')
   }
-  let navRef: HTMLElement | undefined
-
-  function handleClickOutside(e: MouseEvent) {
-    if (navRef && !navRef.contains(e.target as Node)) {
-      setFileMenuOpen(false)
-    }
-  }
-
-  onMount(() => document.addEventListener('mousedown', handleClickOutside))
-  onCleanup(() => document.removeEventListener('mousedown', handleClickOutside))
-
-  function runAction(action: () => void) {
-    setFileMenuOpen(false)
-    action()
-  }
-
   return (
     <nav
       id="workstation-menubar"
-      ref={navRef}
       classList={{ 'mac-titlebar': window.electron?.process.platform === 'darwin' }}
       class="h-11 min-h-[44px] bg-[var(--bg-panel-header)] border-b border-[var(--border-color)] flex items-center px-3 gap-2 select-none text-md font-sans shrink-0 z-30"
     >
-      {/* Menus Row */}
-      <div id="menubar-items-group" class="flex items-center gap-1 shrink-0">
-        {/* FILE MENU */}
-        <div id="menu-file-container" class="relative">
-          <button
-            id="menu-trigger-file"
-            type="button"
-            class={`h-7 min-h-[28px] px-2.5 rounded-[3px] text-md flex items-center font-medium transition-colors cursor-pointer ${
-              fileMenuOpen()
-                ? 'bg-[var(--bg-surface-active)] text-white font-semibold'
-                : 'text-[var(--text-main)] hover:bg-white/10'
-            }`}
-            onClick={() => setFileMenuOpen((open) => !open)}
-          >
-            File
-          </button>
-          <Show when={fileMenuOpen()}>
-            <div
-              id="menu-dropdown-file"
-              class="absolute left-0 top-full mt-1 w-72 bg-[var(--bg-panel)] border border-[var(--border-color)] rounded-[3px] shadow-2xl py-1 z-50 text-md flex flex-col font-sans"
-            >
-              <Show when={props.hasFolder}>
-                <button
-                  id="menu-item-close-folder"
-                  type="button"
-                  class="px-3 py-1.5 flex items-center justify-between hover:bg-[var(--accent-color)] hover:text-[var(--accent-text)] text-[var(--text-main)] text-left cursor-pointer transition-colors"
-                  onClick={() => runAction(props.onCloseFolder)}
-                >
-                  <div class="flex items-center gap-2">
-                    <X size={13} />
-                    <span>Close Library</span>
-                  </div>
-                </button>
-              </Show>
-
-              <div class="h-px bg-[var(--border-color)] my-1" />
-
-              <button
-                id="menu-item-settings"
-                type="button"
-                class="px-3 py-1.5 flex items-center justify-between hover:bg-[var(--accent-color)] hover:text-[var(--accent-text)] text-[var(--text-main)] text-left cursor-pointer transition-colors"
-                onClick={() => runAction(props.onOpenSettings)}
-              >
-                <div class="flex items-center gap-2">
-                  <Settings size={13} />
-                  <span>Settings…</span>
-                </div>
-              </button>
-            </div>
-          </Show>
-        </div>
-
-      </div>
-
-      {/* Vertical Divider */}
-      <div class="h-4 w-px bg-[var(--border-color)] mx-1 shrink-0" />
-
       <nav
         aria-label="Search sources"
         class="flex items-center gap-1 shrink-0"
-        onClick={() => setFileMenuOpen(false)}
-        onFocusIn={() => setFileMenuOpen(false)}
       >
         {props.navigation}
       </nav>

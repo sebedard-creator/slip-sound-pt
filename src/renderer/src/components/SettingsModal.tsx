@@ -7,11 +7,12 @@ import SimilaritySettings from './SimilaritySettings'
 import WaveformSettings from './WaveformSettings'
 import LibraryUpdateSettings from './LibraryUpdateSettings'
 import DuplicateSettings from './DuplicateSettings'
+import ProToolsSettings from './ProToolsSettings'
 import { Modal } from './ui/Modal'
 import { Switch } from './ui/Switch'
 import { Button } from './ui/Button'
 import { IconButton } from './ui/IconButton'
-import { Settings, KeyRound, ChevronDown, ExternalLink, Copy, Eye, EyeOff, Fingerprint, AudioWaveform, RefreshCw, Plug, CopyCheck } from 'lucide-solid'
+import { Settings, KeyRound, ChevronDown, ExternalLink, Copy, Eye, EyeOff, Fingerprint, AudioWaveform, RefreshCw, Plug, CopyCheck, FileAudio } from 'lucide-solid'
 
 export default function SettingsModal(props: { isOpen: boolean; onClose: () => void; initialSection?: 'library' }): JSX.Element {
   const [status, setStatus] = createSignal<FreesoundStatus>()
@@ -21,7 +22,7 @@ export default function SettingsModal(props: { isOpen: boolean; onClose: () => v
   const [showKey, setShowKey] = createSignal(false)
   const [keysOpen, setKeysOpen] = createSignal(true)
   const [setupOpen, setSetupOpen] = createSignal(true)
-  const [section, setSection] = createSignal<'freesound' | 'similarity' | 'waveforms' | 'library' | 'duplicates' | 'integrations'>('freesound')
+  const [section, setSection] = createSignal<'freesound' | 'similarity' | 'waveforms' | 'library' | 'duplicates' | 'protools' | 'integrations'>('freesound')
   createEffect(() => { if (props.isOpen && props.initialSection) setSection(props.initialSection) })
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal('')
@@ -53,7 +54,7 @@ export default function SettingsModal(props: { isOpen: boolean; onClose: () => v
   const sectionClass = 'flex min-w-0 flex-col gap-3 rounded-[3px] border border-[var(--border-color)] p-3'
 
   return <Modal id="settings-modal" isOpen={props.isOpen} onClose={close} title={`${APP_NAME} Settings`} icon={<Settings size={15} />}
-    width={section() === 'duplicates' ? '1280px' : '820px'} class={section() === 'duplicates' ? 'h-[92vh]' : ''}
+    width={section() === 'duplicates' ? '1600px' : '820px'} class={section() === 'duplicates' ? 'h-[92vh]' : ''}
     bodyClass={section() === 'duplicates' ? 'flex min-h-0 flex-1 flex-col overflow-hidden!' : ''} footer={<div class="flex w-full items-center justify-between gap-2">
       <span class="text-sm font-mono text-[var(--text-muted)]">{APP_NAME} {APP_VERSION}</span>
       <Button id="settings-modal-btn-done" onClick={close}>Done</Button>
@@ -82,6 +83,9 @@ export default function SettingsModal(props: { isOpen: boolean; onClose: () => v
         <button id="settings-integrations-menu" type="button" aria-current={section() === 'integrations' ? 'page' : undefined}
           class="mt-1 flex w-full items-start gap-1 rounded-[3px] px-2 py-2 text-left" classList={{ 'bg-[var(--bg-surface-active)]': section() === 'integrations' }}
           onClick={() => setSection('integrations')}><Plug size={14} class="mt-0.5 shrink-0" /><span>External Integrations</span></button>
+        <button id="settings-protools-menu" type="button" aria-current={section() === 'protools' ? 'page' : undefined}
+          class="mt-1 flex w-full items-center gap-1 rounded-[3px] px-2 py-2 text-left" classList={{ 'bg-[var(--bg-surface-active)]': section() === 'protools' }}
+          onClick={() => setSection('protools')}><FileAudio size={14} class="shrink-0" /><span>Pro Tools</span></button>
       </nav>
       <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
         <Show when={section() === 'freesound'}>
@@ -198,6 +202,7 @@ export default function SettingsModal(props: { isOpen: boolean; onClose: () => v
         <Show when={props.isOpen && section() === 'waveforms'}><WaveformSettings /></Show>
         <Show when={props.isOpen && section() === 'library'}><LibraryUpdateSettings /></Show>
         <Show when={props.isOpen && section() === 'duplicates'}><DuplicateSettings /></Show>
+        <Show when={props.isOpen && section() === 'protools'}><ProToolsSettings /></Show>
         <Show when={props.isOpen && section() === 'integrations'}>
           <section id="settings-section-integrations" aria-labelledby="settings-integrations-title" class="flex min-w-0 flex-col gap-4">
             <h3 id="settings-integrations-title" class="font-semibold">External Integrations</h3>

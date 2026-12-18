@@ -1,4 +1,5 @@
 import type { CatalogSoundRow, SortColumn, SortDir } from './catalog'
+import type { TransferRegion } from './proTools'
 
 export const SIMILARITY_DIMENSIONS = 512
 export const SIMILARITY_SAMPLE_RATE = 48000
@@ -53,3 +54,22 @@ export interface SimilaritySearch {
   page?: SimilarityPageInfo
 }
 export interface SimilarityResultPage extends SimilaritySearch { page: SimilarityPageInfo }
+
+export interface SimilarityRegionRequest { id: number; path: string; region: TransferRegion }
+
+export function validateSimilarityRegion(value: unknown): TransferRegion {
+  const region = value as Partial<TransferRegion> | null
+  if (!region || typeof region.start !== 'number' || typeof region.end !== 'number' ||
+      !Number.isFinite(region.start) || !Number.isFinite(region.end) || region.start < 0 ||
+      region.end <= region.start || !Number.isSafeInteger(Math.ceil(region.end * SIMILARITY_SAMPLE_RATE)))
+    throw new Error('Select a valid audio region with an end after its start.')
+  return { start: region.start, end: region.end }
+}
+
+export function similarityRegionRequest(value: unknown): SimilarityRegionRequest {
+  const request = value as Partial<SimilarityRegionRequest> | null
+  if (!request || !Number.isSafeInteger(request.id) || request.id! <= 0 ||
+      typeof request.path !== 'string' || !request.path || request.path.length > 4096 || request.path.includes('\0'))
+    throw new Error('Select a local reference sound and an audio region.')
+  return { id: request.id!, path: request.path, region: validateSimilarityRegion(request.region) }
+}

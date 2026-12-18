@@ -1,5 +1,24 @@
 import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest'
 import { PreviewPlayer } from './previewPlayer'
+import { createTimeStretchNode } from './timeStretchStream'
+
+vi.mock('./timeStretchStream', () => ({ createTimeStretchNode: vi.fn() }))
+
+interface FakeStretch {
+  end: number
+  tick: () => void
+  configure: Mock
+  setUpdateInterval: Mock
+  addBuffers: Mock
+  dropBuffers: Mock
+  schedule: Mock
+  latency: Mock
+  stop: Mock
+  connect: Mock
+  disconnect: Mock
+  port: { close: Mock }
+}
+let stretches: FakeStretch[]
 
 interface FakeNode {
   context: unknown
@@ -33,6 +52,7 @@ let workletModule: Mock
 let worklets: { options: AudioWorkletNodeOptions; parameters: Map<string, { value: number; setValueAtTime: Mock }>;
   port: { onmessage: ((event: { data: unknown }) => void) | null; postMessage: Mock; close: Mock };
   connect: Mock; disconnect: Mock; onprocessorerror: ((event: Event) => void) | null }[]
+let convolvers: { buffer?: AudioBuffer; normalize: boolean; connect: Mock; disconnect: Mock }[]
 let gains: { gain: { value: number; setTargetAtTime: Mock; setValueAtTime: Mock; cancelScheduledValues: Mock }; connect: Mock; disconnect: Mock }[]
 
 async function flush() {
@@ -54,6 +74,7 @@ async function advanceTo(target: number) {
     await flush()
   }
   now = target
+  for (const node of stretches) node.tick()
   await flush()
 }
 function currentNode() {
@@ -115,7 +136,19 @@ beforeEach(() => {
   sourceLevel = 0.25
   silentGap = undefined
   nodes = []
+  convolvers = []
   gains = []; worklets = []; workletModule = vi.fn(async () => {})
+  stretches = []
+  vi.mocked(createTimeStretchNode).mockImplementation(async (context) => {
+    const node: FakeStretch = { end: 0, tick: () => {}, configure: vi.fn(async () => {}),
+      setUpdateInterval: vi.fn(async (_seconds, callback) => { node.tick = callback }),
+      addBuffers: vi.fn(async (channels: Float32Array[]) => { node.end += channels[0].length / context.sampleRate; return node.end }),
+      dropBuffers: vi.fn(async (before?: number) => { if (before === undefined) node.end = 0 }),
+      schedule: vi.fn(async () => {}), latency: vi.fn(async () => .18), stop: vi.fn(async () => {}),
+      connect: vi.fn(), disconnect: vi.fn(), port: { close: vi.fn() } }
+    stretches.push(node)
+    return node as unknown as Awaited<ReturnType<typeof createTimeStretchNode>>
+  })
   events = {
     loaded: vi.fn(),
     play: vi.fn(),
@@ -153,8 +186,14 @@ beforeEach(() => {
       createGain = () => {
         const param = { value: 1, setTargetAtTime: vi.fn(), setValueAtTime: vi.fn(), cancelScheduledValues: vi.fn() }
         param.setValueAtTime.mockImplementation((value: number) => { param.value = value })
-        const gain = { gain: param, connect: vi.fn(), disconnect: vi.fn() }
+        const gain = { context: this, gain: param, connect: vi.fn(), disconnect: vi.fn() }
         gains.push(gain); return gain
+      }
+      createChannelMerger = () => ({ connect: vi.fn(), disconnect: vi.fn() })
+      createConvolver = () => {
+        const node = { normalize: true, connect: vi.fn(), disconnect: vi.fn() }
+        convolvers.push(node)
+        return node
       }
       createChannelSplitter = () => ({ connect: vi.fn(), disconnect: vi.fn() })
       createBufferSource = () => {
@@ -218,6 +257,114 @@ afterEach(() => {
 it('keeps the default OFF path free of worklet loading', async () => {
   player.load('audio.wav'); await player.play()
   expect(workletModule).not.toHaveBeenCalled(); expect(worklets).toHaveLength(0)
+})
+
+it('streams TCE through bounded source windows and changes speed without a reload or pitch shift', async () => {
+  player.setPreservePitch(true); player.playbackRate = .5; player.load('long.wav'); await player.play(); await flush()
+  expect(nodes).toHaveLength(0); expect(stretches).toHaveLength(1)
+  const node = stretches[0]
+  expect(node.addBuffers).toHaveBeenCalledTimes(3)
+  for (const [channels] of node.addBuffers.mock.calls) {
+    expect(channels).toHaveLength(8); expect(channels[0].length).toBeLessThanOrEqual(32000)
+  }
+  expect(node.schedule.mock.lastCall?.[0]).toMatchObject({ rate: .5, semitones: 0 })
+  const loaded = vi.mocked(fetch).mock.calls.length
+  await advanceTo(2.18); expect(player.currentTime).toBeCloseTo(1, 5)
+  player.playbackRate = 2
+  expect(node.schedule.mock.lastCall?.[0]).toMatchObject({ input: 1, rate: 2, semitones: 0 })
+  expect(vi.mocked(fetch).mock.calls).toHaveLength(loaded)
+  await advanceTo(3.18); expect(player.currentTime).toBeCloseTo(3, 5)
+  await advanceTo(4.18); expect(player.currentTime).toBeCloseTo(5, 5)
+  expect(node.dropBuffers.mock.calls.some(([before]) => before > 0)).toBe(true)
+  expect(node.addBuffers).toHaveBeenCalledTimes(4)
+  const position = player.currentTime
+  player.setPreservePitch(false); await flush()
+  expect(node.stop).toHaveBeenCalled(); expect(nodes.length).toBeGreaterThan(0)
+  expect(player.currentTime).toBeCloseTo(position, 5)
+})
+
+it('keeps a TCE rate change before scheduled start anchored to that start', async () => {
+  player.setPreservePitch(true); player.load('audio.wav'); await player.play(); await flush()
+  player.playbackRate = 3
+  expect(stretches[0].schedule.mock.lastCall?.[0]).toMatchObject({ input: 0, output: .18, rate: 3 })
+  await advanceTo(.18); expect(player.currentTime).toBe(0)
+  await advanceTo(.28); expect(player.currentTime).toBeCloseTo(.3, 5)
+})
+
+it('loops a short selected TCE region, preserves it on pause and cancels stale fills on seek', async () => {
+  player.setPreservePitch(true); player.load('audio.wav'); player.setPlaybackRange({ start: 2, end: 2.5 }, true)
+  await player.play(); await flush()
+  expect(stretches[0].addBuffers.mock.calls.every(([channels]) => channels[0].length === 4000)).toBe(true)
+  await advanceTo(.78); expect(player.currentTime).toBeCloseTo(2.1, 5)
+  player.pause(); const at = player.currentTime
+  await advanceTo(5); expect(player.currentTime).toBe(at)
+  await player.play(); await flush(); expect(stretches).toHaveLength(1)
+  player.currentTime = 2.3; await flush()
+  expect(player.currentTime).toBeCloseTo(2.3, 5)
+  expect(events.error).not.toHaveBeenCalled()
+})
+
+it('finishes a nonlooping TCE selection without continuing outside its bounds', async () => {
+  player.setPreservePitch(true); player.playbackRate = 2; player.load('audio.wav')
+  player.setPlaybackRange({ start: 1, end: 2 }, false)
+  await player.play(); await flush()
+  await advanceTo(.69)
+  expect(player.ended).toBe(true); expect(player.currentTime).toBe(2)
+  expect(events.ended).toHaveBeenCalledOnce()
+})
+
+it('stops a pending TCE load and disposes its processor without playing stale audio', async () => {
+  let release!: () => void
+  const create = vi.mocked(createTimeStretchNode).getMockImplementation()!
+  vi.mocked(createTimeStretchNode).mockImplementation(async (...args) => {
+    await new Promise<void>(resolve => { release = resolve }); return create(...args)
+  })
+  player.setPreservePitch(true); player.load('audio.wav')
+  const pending = player.play(); await flush(); player.pause(); release(); await pending; await flush()
+  expect(events.play).not.toHaveBeenCalled(); expect(player.paused).toBe(true)
+  player.dispose(); expect(stretches[0].disconnect).toHaveBeenCalled(); expect(stretches[0].port.close).toHaveBeenCalled()
+})
+
+it('changes stereo rooms live and clears the wet path on mono, bypass and clip changes', async () => {
+  sourceChannels = 2
+  player.setVerb('small')
+  player.load('audio.wav')
+  await player.play()
+  expect(convolvers).toHaveLength(2)
+  expect(convolvers[0].normalize).toBe(false)
+  expect(convolvers[0].buffer).not.toBe(convolvers[1].buffer)
+  player.setVerb('med')
+  await vi.waitFor(() => expect(convolvers).toHaveLength(4))
+  expect(convolvers[0].disconnect).toHaveBeenCalled()
+  player.setSumToMono(true)
+  await vi.waitFor(() => expect(convolvers).toHaveLength(5))
+  expect(convolvers[4].buffer?.numberOfChannels).toBe(1)
+  player.setVerb(undefined)
+  expect(convolvers[4].disconnect).toHaveBeenCalled()
+  expect(events.play).toHaveBeenCalledOnce()
+  player.setVerb('small')
+  await vi.waitFor(() => expect(convolvers).toHaveLength(6))
+  player.load('next.wav')
+  expect(convolvers[5].disconnect).toHaveBeenCalled()
+  expect(events.error).not.toHaveBeenCalled()
+})
+
+it('switches PHAT on and off during playback before the listening gain without restarting', async () => {
+  player.load('audio.wav')
+  await player.play()
+  const original = nodes[0]
+  player.setPhat(true)
+  await flush()
+  expect(worklets).toHaveLength(1)
+  expect(worklets[0].connect).toHaveBeenCalledWith(gains[3])
+  expect(gains[3].connect).toHaveBeenCalledWith(gains[0])
+  expect(worklets[0].port.postMessage).toHaveBeenCalledWith(true)
+  player.setPhat(false)
+  expect(worklets[0].port.postMessage).toHaveBeenLastCalledWith(false)
+  expect(original.stop).not.toHaveBeenCalled()
+  expect(player.paused).toBe(false)
+  expect(events.play).toHaveBeenCalledOnce()
+  expect(events.error).not.toHaveBeenCalled()
 })
 
 it('waits for protection before starting any source and routes it after the listening volume', async () => {

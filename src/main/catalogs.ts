@@ -5,15 +5,17 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { CatalogEntry, CatalogView } from '../shared/catalog'
 import { countSounds, openDatabase } from './db'
-import { catalogOnline, invalidateLibraryUpdate, sourceIdentity } from './indexer'
+import { catalogOnline, identityDifferences, invalidateLibraryUpdate, sameSourceIdentity, sourceIdentity } from './indexer'
 import { removeSimilarityIndex } from './similarityCache'
 export { catalogOnline } from './indexer'
+import { mountedVolume } from './catalogVolume'
 import { readCatalog } from './catalogReaders'
 
 interface Source {
   folder: string
   identity: string
   openedAt: number
+  cacheIdentity?: string
 }
 
 interface Entry extends Source {
@@ -55,6 +57,52 @@ export function listCatalogs(storage: string): CatalogEntry[] {
     .map(({ folder, openedAt }) => ({ folder, openedAt }))
 }
 
+// Keep the original cache namespace across trusted changes of the mount's device number.
+function bindVolume(
+  db: DatabaseSync, folder: string, identity: string,
+  volume: Awaited<ReturnType<typeof mountedVolume>>
+): { identity: string; cacheIdentity?: string } {
+  db.exec('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+  const get = db.prepare('SELECT value FROM settings WHERE key=?')
+  const uuid = get.get('volume-uuid')?.value
+  const cacheIdentity = String(get.get('volume-cache-identity')?.value ?? identity)
+  if (!volume) return { identity, cacheIdentity }
+  const exact = sameSourceIdentity(identity, volume.identity)
+  if (!exact || (uuid && uuid !== volume.uuid)) {
+    // Retain only the last comparison locally, without paths or disk serial numbers.
+    const changed = identityDifferences(identity, volume.identity)
+    if (uuid && uuid !== volume.uuid) changed.push('volume UUID')
+    const diagnostic = { at: Date.now(), changed, uuidMatched: uuid ? uuid === volume.uuid : null }
+    console.info('Library identity check', diagnostic)
+    db.prepare("INSERT OR REPLACE INTO settings VALUES('last-volume-change', ?)").run(JSON.stringify(diagnostic))
+  }
+  if (uuid && uuid !== volume.uuid) {
+    if (exact) throw new Error('A different volume is mounted at the library path. Connect the original disk.')
+    return { identity, cacheIdentity }
+  }
+  if (exact) {
+    // Bootstrap old catalogs only after the original strict check succeeds.
+    if (!uuid) db.prepare("INSERT INTO settings VALUES('volume-uuid', ?)").run(volume.uuid)
+    return { identity, cacheIdentity }
+  }
+  const device = volume.identity.split(':')[0]
+  if (!uuid || !sameSourceIdentity(identity.replace(/^\d+:/, device + ':'), volume.identity))
+    return { identity, cacheIdentity }
+
+  db.prepare("INSERT OR IGNORE INTO settings VALUES('volume-cache-identity', ?)").run(cacheIdentity)
+  // Preserve a paused discovery queue. Never rewrite a checkpoint for a different source.
+  const checkpoint = get.get('library-update')?.value
+  if (typeof checkpoint === 'string') {
+    let saved
+    try { saved = JSON.parse(checkpoint) } catch { /* Leave invalid progress for the update reader. */ }
+    if (saved?.root === folder && typeof saved.identity === 'string' && sameSourceIdentity(saved.identity, identity)) {
+      db.prepare("UPDATE settings SET value=? WHERE key='library-update'")
+        .run(JSON.stringify({ ...saved, identity: volume.identity }))
+    }
+  }
+  return { identity: volume.identity, cacheIdentity }
+}
+
 export async function activateCatalog(storage: string, input: string): Promise<OpenCatalog> {
   if (typeof input !== 'string' || !input.trim()) throw new Error('Choose a media folder')
   let folder = resolve(input)
@@ -68,17 +116,21 @@ export async function activateCatalog(storage: string, input: string): Promise<O
   const filename = existing?.filename ?? join(storage, randomUUID() + '.sqlite')
   // A large schema/index upgrade must not block Electron's main thread.
   await readCatalog(filename, { kind: 'prepare', folder })
+  const volume = await mountedVolume(folder)
   const db = openDatabase(folder, filename)
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS catalog_source(
       id INTEGER PRIMARY KEY CHECK(id = 1), folder TEXT NOT NULL, identity TEXT NOT NULL, opened_at INTEGER NOT NULL
     )`)
+    db.exec('BEGIN IMMEDIATE')
+    const bound = bindVolume(db, folder, identity, volume)
     const openedAt = Date.now()
     db.prepare(
       `INSERT INTO catalog_source VALUES (1, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET opened_at = excluded.opened_at`
-    ).run(folder, identity, openedAt)
-    return { db, filename, source: { folder, identity, openedAt } }
+      ON CONFLICT(id) DO UPDATE SET opened_at = excluded.opened_at, identity = excluded.identity`
+    ).run(folder, bound.identity, openedAt)
+    db.exec('COMMIT')
+    return { db, filename, source: { folder, ...bound, openedAt } }
   } catch (error) {
     db.close()
     throw error
@@ -142,7 +194,7 @@ export async function reconnectCatalog(
   storage: string,
   catalog: OpenCatalog,
   input: string
-): Promise<void> {
+): Promise<'recognized' | 'scan'> {
   const folder = await realpath(input)
   const identity = (await sourceIdentity(folder)).key
   if (
@@ -151,9 +203,20 @@ export async function reconnectCatalog(
     throw new Error('This folder already has a different local catalog')
   }
   const { db, source } = catalog
+  const volume = await mountedVolume(folder)
+  if (volume && volume.identity !== identity) throw new Error('Library changed during reconnection.')
   const prefix = (root: string): string => (root.endsWith(sep) ? root : root + sep)
   db.exec('BEGIN')
   try {
+    if (folder === source.folder) {
+      const bound = bindVolume(db, folder, source.identity, volume)
+      if (sameSourceIdentity(bound.identity, identity)) {
+        db.prepare('UPDATE catalog_source SET identity = ?').run(bound.identity)
+        db.exec('COMMIT')
+        catalog.source = { ...source, ...bound }
+        return 'recognized'
+      }
+    }
     if (folder !== source.folder) {
       const temporary = randomUUID() + ':'
       const oldPrefix = prefix(source.folder)
@@ -181,10 +244,13 @@ export async function reconnectCatalog(
     }
     // Reconnection invalidates the old discovery queue, even if the new disk has the same mount path.
     invalidateLibraryUpdate(db)
+    db.exec("DELETE FROM settings WHERE key IN ('volume-uuid','volume-cache-identity')")
+    if (volume) db.prepare("INSERT INTO settings VALUES('volume-uuid', ?)").run(volume.uuid)
     db.exec('UPDATE sounds SET missing = 1 WHERE missing = 0')
     db.prepare('UPDATE catalog_source SET folder = ?, identity = ?').run(folder, identity)
     db.exec('COMMIT')
-    catalog.source = { ...source, folder, identity }
+    catalog.source = { folder, identity, openedAt: source.openedAt }
+    return 'scan'
   } catch (error) {
     db.exec('ROLLBACK')
     throw error

@@ -35,10 +35,14 @@ export default function LibraryUpdateSettings(): JSX.Element {
   onMount(() => {
     onCleanup(window.api.onLibraryUpdateProgress(update))
     onCleanup(window.api.onReindexEnd(() => { void refreshCounts() }))
+    refreshSettings()
+  })
+  function refreshSettings(): void {
+    setError('')
     void window.api.getLibraryUpdateSettings().then(value => {
       if (alive) { setSettings({ ...value, status: latest?.library === value.library ? latest : value.status }); void refreshCounts() }
     }).catch(cause => { if (alive) setError(String(cause)) })
-  })
+  }
   onCleanup(() => { alive = false })
   async function start(): Promise<void> {
     if (running()) return
@@ -78,7 +82,10 @@ export default function LibraryUpdateSettings(): JSX.Element {
             {status()?.phase === 'stopping' ? 'Stopping…' : 'Stop update'}
           </Button></Show>
         </div>
-        <Show when={!settings()!.online}><p class="text-sm text-amber-200">Connect the library drive to update or resume. Existing indexed entries and progress are retained.</p></Show>
+        <Show when={!settings()!.online}>
+          <p class="text-sm text-amber-200">{settings()!.offlineReason} If the library moved or its identity changed, open Browse Local Libraries and click Reconnect next to the library.</p>
+          <Button onClick={refreshSettings}>Retry connection</Button>
+        </Show>
         <Show when={progress()}>
           <div role="progressbar" aria-label="Library update" aria-valuemin={0}
             aria-valuemax={discovering() ? undefined : Math.max(1, progress()!.total)} aria-valuenow={discovering() ? undefined : progress()!.done}>

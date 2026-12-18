@@ -13,6 +13,7 @@ export interface DuplicateSource {
   paths: string[]
   versions: string[]
   stamp: string
+  modifiedNs: bigint
   split?: SplitAudioSource
 }
 export interface ExactAudio {
@@ -51,6 +52,7 @@ export async function duplicateSource(catalog: OpenCatalog, id: number): Promise
     )
   const paths = split?.paths ?? [row.path],
     versions: string[] = []
+  let modifiedNs: bigint | undefined
   for (const path of paths) {
     const target = await realpath(path),
       within = relative(root, target),
@@ -66,12 +68,14 @@ export async function duplicateSource(catalog: OpenCatalog, id: number): Promise
     )
       throw new Error('Duplicate operations require regular indexed files inside this library.')
     versions.push(`${target}:${info.dev}:${audioFileKey(info)}`)
+    if (modifiedNs === undefined || info.mtimeNs > modifiedNs) modifiedNs = info.mtimeNs
   }
   return {
     ...row,
     paths,
     versions,
     split,
+    modifiedNs: modifiedNs!,
     stamp: createHash('sha256').update(JSON.stringify(versions)).digest('hex')
   }
 }

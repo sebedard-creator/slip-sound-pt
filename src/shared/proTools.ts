@@ -23,8 +23,13 @@ export interface ProToolsTransferRequest {
   expectedChannels?: number
   // Backend-only permission to adapt an actual 5.0 source for a 5.1 destination.
   padLfe?: boolean
+  // Backend-owned filename preference; never changes rendered media identity.
+  asciiFilenames?: boolean
   varispeed?: number
+  preservePitch?: boolean
   clipGainDb?: number
+  verb?: import('../shared/verb').Verb
+  phat?: boolean
   sumToMono?: boolean
   preserveHandles?: boolean
   naming?: MediaNameFields
@@ -37,11 +42,11 @@ export interface ProToolsTransferRequest {
 
 export type QuickSpotRequest = Pick<
   ProToolsTransferRequest,
-  'sourcePath' | 'region' | 'varispeed' | 'clipGainDb' | 'sumToMono' | 'preserveHandles'
+  'sourcePath' | 'region' | 'varispeed' | 'preservePitch' | 'clipGainDb' | 'phat' | 'verb' | 'sumToMono' | 'preserveHandles'
 > & { webSoundId?: string }
 
 export type QuickSpotSequenceRequest = Pick<QuickSpotRequest,
-  'varispeed' | 'clipGainDb' | 'sumToMono' | 'preserveHandles'> & {
+  'varispeed' | 'preservePitch' | 'clipGainDb' | 'phat' | 'verb' | 'sumToMono' | 'preserveHandles'> & {
   catalogFolder: string
   selection: { id: number; path: string }[]
   sortBy?: string

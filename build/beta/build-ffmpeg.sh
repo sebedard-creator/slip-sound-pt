@@ -44,7 +44,7 @@ tar xf "$archives/ffmpeg-6.1.1.tar.xz"
     --enable-libvorbis --extra-cflags="${CFLAGS:-} -I$prefix/include" --extra-ldflags="${LDFLAGS:-} -L$prefix/lib" \
     --enable-protocol=file,pipe \
     --enable-indev=lavfi \
-    --enable-demuxer=wav,aiff,flac,mp3,ogg,mov,aac,matroska,caf,au \
+    --enable-demuxer=wav,aiff,flac,mp3,ogg,mov,aac,matroska,caf,au,pcm_f32le \
     --enable-decoder='pcm_*,adpcm_*,flac,mp3,vorbis,opus,aac,alac' \
     --enable-parser=aac,flac,mpegaudio,opus,vorbis \
     --enable-muxer=wav,flac,ogg,pcm_f32le,null,rawvideo \

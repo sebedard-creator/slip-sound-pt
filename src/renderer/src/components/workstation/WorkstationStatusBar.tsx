@@ -1,11 +1,11 @@
+import { isVerb, type Verb } from '../../../../shared/verb'
 import { Show } from 'solid-js'
 import type { JSX } from 'solid-js'
-import { Fingerprint, Infinity as InfinityIcon } from 'lucide-solid'
+import { Fingerprint, Infinity as InfinityIcon, SlidersHorizontal, X } from 'lucide-solid'
 import { audioControlColors, ExportAsRegionIcon, SpectralIcon, SumToMonoIcon } from '../AudioControlIcons'
 import type { SoundRow } from '../../../../preload/index'
 import { Badge } from '../ui/Badge'
 import { IconButton } from '../ui/IconButton'
-import { Button } from '../ui/Button'
 import { Tooltip } from '../ui/Tooltip'
 import { DatabaseIcon, FileAudioIcon, HelpCircleIcon, ZapIcon } from '../icons'
 
@@ -19,6 +19,12 @@ export interface WorkstationStatusBarProps {
   onSumToMonoChange: (enabled: boolean) => void
   exportAsRegion: boolean
   onExportAsRegionChange: (enabled: boolean) => void
+  verb?: Verb
+  verbPreset: Verb
+  onToggleVerb: () => void
+  onSelectVerb: (preset: Verb) => void
+  phat: boolean
+  onTogglePhat: () => void
   directSpotBusy: boolean
   autoPlay: boolean
   loopPlayback: boolean
@@ -27,7 +33,9 @@ export interface WorkstationStatusBarProps {
   onToggleAutoPlay: () => void
   onToggleLoopPlayback: () => void
   onOpenHelp: () => void
+  onOpenSettings: () => void
   onOpenLibraries?: () => void
+  onCloseLibrary?: () => void
   libraryBusy?: boolean
   selectedRow: SoundRow | null
 }
@@ -37,10 +45,10 @@ export function WorkstationStatusBar(props: WorkstationStatusBarProps): JSX.Elem
   return (
     <footer
       id="workstation-status-bar"
-      class="h-8 min-h-[32px] bg-[var(--bg-panel-header)] border-t border-[var(--border-color)] px-3 flex items-center justify-between text-md text-[var(--text-muted)] select-none shrink-0"
+      class="h-8 min-h-[32px] bg-[var(--bg-panel-header)] border-t border-[var(--border-color)] px-3 grid grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] gap-2 items-center text-md text-[var(--text-muted)] select-none shrink-0"
     >
       {/* Left Section: Library and Count Info */}
-      <div id="status-bar-left-section" class="flex items-center gap-3 min-w-0 flex-1">
+      <div id="status-bar-left-section" class="flex items-center gap-3 min-w-0 overflow-hidden">
         <Show when={props.selectedRow}>
           <div
             id="status-bar-filename"
@@ -70,16 +78,23 @@ export function WorkstationStatusBar(props: WorkstationStatusBarProps): JSX.Elem
               <span class="max-w-[200px] truncate">{libraryName()}</span>
             </div>
           }>
-            <Button id="status-bar-folder-label" size="xs"
-              class="min-w-0 max-w-[220px] [&>span]:min-w-0 [&>span]:truncate"
-              icon={<DatabaseIcon size={12} class="text-[var(--accent-color)]" />}
-              disabled={props.libraryBusy}
-              aria-label={`Browse Local Libraries — ${libraryName()}`}
-              title={`Browse Local Libraries\n${props.folder!.folder}`}
-              onClick={props.onOpenLibraries}
-              onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ' || event.code === 'Space') event.stopPropagation() }}>
-              {libraryName()}
-            </Button>
+            <div id="status-bar-library-control" class="inline-flex h-6 min-w-0 max-w-[250px] items-stretch overflow-hidden rounded-[3px] border border-[var(--border-color)] bg-[var(--bg-input)]">
+              <button id="status-bar-folder-label" type="button"
+                class="inline-flex min-w-0 items-center gap-1.5 px-2 text-sm font-medium text-[var(--text-main)] hover:bg-white/5 disabled:opacity-40"
+                disabled={props.libraryBusy} aria-label={`Browse Local Libraries — ${libraryName()}`}
+                title={`Browse Local Libraries\n${props.folder!.folder}`} onClick={props.onOpenLibraries}
+                onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ' || event.code === 'Space') event.stopPropagation() }}>
+                <DatabaseIcon size={12} class="shrink-0 text-[var(--accent-color)]" />
+                <span class="truncate">{libraryName()}</span>
+              </button>
+              <Show when={props.onCloseLibrary}>
+                <button id="status-bar-close-library" type="button" aria-label="Close Library" title="Close Library"
+                  class="inline-flex w-6 shrink-0 items-center justify-center border-l border-[var(--border-color)] text-[var(--text-muted)] hover:bg-white/5 hover:text-white disabled:opacity-40"
+                  disabled={props.libraryBusy} onClick={event => { event.stopPropagation(); props.onCloseLibrary?.() }}>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </Show>
+            </div>
           </Show>
 
           {/* The search box shows how many match; this is the library's size. */}
@@ -122,9 +137,32 @@ export function WorkstationStatusBar(props: WorkstationStatusBarProps): JSX.Elem
         </Show>
       </div>
 
+      <div id="status-fx" role="group" aria-label="Audio effects"
+        data-mode={props.phat ? props.verb ? 'both' : 'phat' : props.verb ? 'verb' : 'off'}
+        onKeyDown={event => event.stopPropagation()}>
+        <span aria-hidden="true">FX</span>
+        <button id="waveform-phat" type="button" aria-pressed={props.phat}
+          disabled={props.directSpotBusy} onClick={props.onTogglePhat}
+          title="PHAT — Compression and saturation before VERB for playback and Spot">PHAT</button>
+        <button id="waveform-verb" type="button" aria-pressed={!!props.verb}
+          disabled={props.directSpotBusy} onClick={props.onToggleVerb}
+          title={'VERB · ' + props.verbPreset.toUpperCase() + ' — Selections include the reverb tail instead of source handles.'}>VERB</button>
+        <label class="verb-selector" title={'Choose a space · SMALL room, MED corridor, LONG hall. Click VERB to toggle.'}>
+          <svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true">
+            <path d="M1 1L5 5L9 1" fill="none" stroke="currentColor" stroke-width="1.5" />
+          </svg>
+          <select aria-label="VERB preset" disabled={props.directSpotBusy} value={props.verbPreset}
+            onChange={event => { const preset = event.currentTarget.value; if (isVerb(preset)) props.onSelectVerb(preset) }}>
+            <option value="small">SMALL</option>
+            <option value="med">MED</option>
+            <option value="long">LONG</option>
+          </select>
+        </label>
+      </div>
+
       {/* Right Section: Toggles & Sound Specs */}
-      <div id="status-bar-right-section" class="flex items-center gap-2 shrink-0">
-        <div id="status-bar-transfer-options" class="flex items-center gap-3 whitespace-nowrap" onKeyDown={event => event.stopPropagation()}>
+      <div id="status-bar-right-section" class="justify-self-end flex items-center gap-2 shrink-0">
+        <div id="status-bar-transfer-options" class="contents" onKeyDown={event => event.stopPropagation()}>
             <Tooltip id="waveform-sum-to-mono" label="Sum to Mono" placement="above"
               text={`Sum to Mono ${props.sumToMono ? 'ON' : 'OFF'} — Average all source channels into one mono channel, attenuating by the channel count. Applies to playback, exports and Pro Tools.`}>
               <IconButton id="waveform-sum-to-mono" size="xs" active={props.sumToMono}
@@ -136,14 +174,14 @@ export function WorkstationStatusBar(props: WorkstationStatusBarProps): JSX.Elem
               </IconButton>
             </Tooltip>
             <Tooltip id="waveform-export-as-region" label="Export as Region" placement="above" disabled={props.directSpotBusy}
-              text={`Export as Region ${props.exportAsRegion ? 'ON' : 'OFF'} — ${props.exportAsRegion
+              text={props.verb ? "VERB renders the selection with its reverb tail. Turn VERB off to use source handles." : `Export as Region ${props.exportAsRegion ? 'ON' : 'OFF'} — ${props.exportAsRegion
                 ? 'Keep the full source for editable handles in Pro Tools.'
                 : 'Export only the SS selection as a new WAV.'} Without a selection, the whole sound is sent.`}>
-              <IconButton id="waveform-export-as-region" size="xs" active={props.exportAsRegion}
-                aria-label="Export as Region" aria-pressed={props.exportAsRegion}
-                aria-describedby="waveform-export-as-region-tooltip" disabled={props.directSpotBusy}
+              <IconButton id="waveform-export-as-region" size="xs" active={!props.verb && props.exportAsRegion}
+                aria-label="Export as Region" aria-pressed={!props.verb && props.exportAsRegion}
+                aria-describedby="waveform-export-as-region-tooltip" disabled={props.directSpotBusy || !!props.verb}
                 onClick={() => props.onExportAsRegionChange(!props.exportAsRegion)}>
-                <ExportAsRegionIcon active={props.exportAsRegion} />
+                <ExportAsRegionIcon active={!props.verb && props.exportAsRegion} />
               </IconButton>
             </Tooltip>
         </div>
@@ -173,6 +211,10 @@ export function WorkstationStatusBar(props: WorkstationStatusBarProps): JSX.Elem
             <InfinityIcon size={16} aria-hidden="true" />
           </IconButton>
         </Tooltip>
+        <IconButton id="status-bar-settings-btn" size="xs" aria-label="Settings" aria-haspopup="dialog"
+          tooltip="Settings" onClick={props.onOpenSettings}>
+          <SlidersHorizontal size={16} stroke-width={1.8} aria-hidden="true" />
+        </IconButton>
         <IconButton
           id="status-bar-quick-help-btn"
           size="xs"

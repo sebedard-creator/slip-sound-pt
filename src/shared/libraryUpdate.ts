@@ -28,5 +28,6 @@ export interface LibraryUpdateStatus {
 export interface LibraryUpdateSettings {
   library: string | null
   online: boolean
+  offlineReason?: string | null
   status: LibraryUpdateStatus | null
 }

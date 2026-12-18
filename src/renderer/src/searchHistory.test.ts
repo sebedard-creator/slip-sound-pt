@@ -81,6 +81,19 @@ it('shares the 50-entry bound across text and Similarity and discards corrupt so
     expect(readSearchHistory({ getItem: () => JSON.stringify([entry, 'rt']) })).toEqual(['rt'])
 })
 
+it('keeps precise region searches distinct from whole-file references and replays their original bounds', () => {
+  const entry = { kind: 'similarity' as const, folder: '/Bank', path: '/Bank/sequence.wav', filename: 'Sequence.wav' }
+  const region = { start: 1.000125, end: 2.375125 }
+  const history = withRecentSearch([entry, 'door'], { ...entry, region })
+  expect(history).toEqual([{ ...entry, region }, entry, 'door'])
+  expect(withRecentSearch(history, { ...entry, region })).toEqual(history)
+  const other = { ...entry, region: { start: 3, end: 4 } }
+  expect(withRecentSearch(history, other)).toEqual([other, ...history])
+  expect(readSearchHistory({ getItem: () => JSON.stringify(history) })).toEqual(history)
+  for (const invalid of [{ start: 2, end: 1 }, { start: -1, end: 1 }, { start: '1', end: 2 }, null])
+    expect(readSearchHistory({ getItem: () => JSON.stringify([{ ...entry, region: invalid }, entry]) })).toEqual([entry])
+})
+
 it('round-trips CLAP text queries separately from metadata searches without applying Boolean syntax', () => {
   const query = 'door "closing (slowly) - wind'
   const entry = { kind: 'clap-text' as const, folder: '/Bank', query }

@@ -28,6 +28,7 @@ const topics = [
   { id: 'selection', label: 'Selection & columns' },
   { id: 'search', label: 'Search & macros' },
   { id: 'waveform', label: 'Waveform & Spectral' },
+  { id: 'fx', label: 'FX · PHAT & VERB' },
   { id: 'protools', label: 'Pro Tools spotting' },
   { id: 'metadata', label: 'Metadata editing' },
   { id: 'libraries', label: 'Libraries & Settings' },
@@ -122,6 +123,8 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
               <p class="text-md text-[var(--text-muted)]">
                 Use these shortcuts in Local with a library open. Playback, selection and
                 single-letter shortcuts leave text-entry shortcuts available inside text fields.
+                Space toggles playback in Local and Internet, including after using Volume or
+                Varispeed. It leaves typing in search and other text fields unchanged.
               </p>
               <p class="text-md text-[var(--text-muted)]">
                 Rows become dimmer after audio playback starts, even for a partial listen or
@@ -304,7 +307,7 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                 limited by the source sample rate. Bass is red; treble is dark blue, through orange,
                 yellow, green and cyan. Dominant bands are more opaque and highlighted; weaker
                 frequencies fade. This is a visual reference, independent of listening gain and
-                processing. Waveform selections and zoom still work.
+                processing. You can still select a region and adjust vertical zoom.
               </p>
               <p class="text-md text-[var(--text-muted)]">
                 Display sensitivity uses A-weighting to reduce bass dominance and expose audible
@@ -337,8 +340,9 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                 </div>
                 <div>
                   <strong class="text-[var(--text-main)]">Waveforms:</strong> Up to eight channels
-                  are displayed separately. Drag the dock's top divider to adjust its height. − / +
-                  zoom horizontally; Full restores the whole-file view.
+                  are displayed separately across the whole sound. Drag the dock's top divider to
+                  adjust its height. Selecting a region shows its source duration to the right of
+                  Varispeed, in mm:ss:ms, alongside its In/Out times and copy button.
                 </div>
                 <div>
                   <strong class="text-[var(--text-main)]">Vertical zoom:</strong> The left slider
@@ -351,8 +355,8 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                   exported.
                 </div>
                 <div>
-                  <strong class="inline-flex items-center gap-1.5 align-middle text-[var(--text-main)]"><EarProtectionIcon active />Ear Protection:</strong> The ear between
-                  Full and volume is gray OFF and uses a vertical red–orange–yellow gradient ON,
+                  <strong class="inline-flex items-center gap-1.5 align-middle text-[var(--text-main)]"><EarProtectionIcon active />Ear Protection:</strong> The ear before
+                  volume is gray OFF and uses a vertical red–orange–yellow gradient ON,
                   with the same charcoal button background. It remembers the last choice,
                   starting OFF on a new profile. A stable, frequency-sensitive listening level and
                   a 5 ms lookahead limiter reduce loud surprises after the volume control. The
@@ -366,9 +370,11 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                 </div>
                 <div>
                   <strong class="inline-flex items-center gap-1.5 align-middle text-[var(--text-main)]"><Gauge size={20} stroke-width={1.8} aria-hidden="true" />Varispeed:</strong> −99% to +200% (0.01× to 3× normal speed), default
-                  0%. The gauge icon identifies the longer slider beside volume. Changes speed and
-                  pitch live, and applies to transferred audio. Option-click resets to 0%; a new
-                  search also resets it. Both sliders shorten when needed to fit selection times.
+                  0%. Click the gauge to switch to Time Compress/Expand, which preserves pitch.
+                  Click its horizontal arrows to return to Varispeed, where pitch follows speed.
+                  Both modes apply live and to transferred audio; the mode is remembered after restart.
+                  Option-click resets speed to 0%; a new search also resets it. Both sliders shorten
+                  when needed to fit selection times. Extreme stretching can introduce audible artifacts.
                 </div>
                 <div>
                   <strong class="inline-flex items-center gap-1.5 align-middle text-[var(--text-main)]"><span style={{ color: audioControlColors.mono }} aria-hidden="true"><SumToMonoIcon /></span>Sum to Mono:</strong> Average all source
@@ -491,10 +497,35 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                 save a source region in mm:ss:ms (three millisecond digits); leave both empty for
                 the whole sound. The clipboard icon <ClipboardCopy size={12} class="inline-block align-middle" aria-hidden="true" /> beside a waveform selection copies both bounds.
                 Paste In/Out in the macro editor, or paste the pair into either field, fills both at
-                once. Out must be after In and fit the file. Current filters, Sum to Mono and Export
-                as Region apply; varispeed resets to 0%. Equal counters use filename order. Empty
+                once. Out must be after In and fit the file. Current filters, Sum to Mono and FX apply. VERB overrides Export
+                as Region. Speed resets to 0%. Equal counters use filename order. Empty
                 searches, unavailable top results or changed targets do not send audio.
               </p>
+            </div>
+          </Show>
+          <Show when={topic() === 'fx'}>
+            <div id="help-card-fx" class="bg-black/20 border border-[var(--border-color)] rounded-[3px] p-3 flex flex-col gap-3 text-[var(--text-muted)]">
+              <h3 class="font-bold text-[var(--text-main)]">FX · PHAT &amp; VERB</h3>
+              <p>Play a sound in Local or Internet. Click PHAT or VERB in the center of the bottom bar
+                to hear the change. Click again to bypass. Prepare &amp; Spot renders the active effects
+                into a new WAV and leaves your original untouched.</p>
+              <p><strong class="text-[var(--text-main)]">PHAT</strong> adds weight and brightness
+                with compression and saturation. When both effects are on, PHAT feeds VERB.</p>
+              <p><strong class="text-[var(--text-main)]">VERB</strong> adds reverb. Use the arrow
+                beside VERB to choose a space. Choosing a preset alone leaves the switch unchanged.
+                Each preset has a fixed mix.</p>
+              <ul class="list-disc pl-5 space-y-1">
+                <li><strong>SMALL</strong> adds a short room sound to close details.</li>
+                <li><strong>MED</strong> simulates a narrow corridor with early reflections from hard walls.</li>
+                <li><strong>LONG</strong> adds a long hall decay for whooshes and transitions.</li>
+              </ul>
+              <p>Mono stays mono. Stereo keeps separate left and right reflections unless you use Sum to Mono.</p>
+              <p><strong class="text-[var(--text-main)]">Spotting a selection</strong> with VERB includes
+                its decay without playing the following source audio. Export as Region is unavailable
+                while VERB is on. Turn VERB off for editable source handles. Use a Pro Tools point
+                cursor to let the full tail play beyond the end of the sound.</p>
+              <p>The FX badge is gray when off, blue for PHAT, copper for VERB and striped for both.
+                Both effects start off when you launch the app. The last space is remembered.</p>
             </div>
           </Show>
           <Show when={topic() === 'protools'}>
@@ -541,7 +572,7 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                   increments Popularity once.
                 </p>
                 <p>
-                  <strong class="inline-flex items-center gap-1.5 align-middle text-[var(--text-main)]"><ExportAsRegionIcon active />Export as Region:</strong> On by default.
+                  <strong class="inline-flex items-center gap-1.5 align-middle text-[var(--text-main)]"><ExportAsRegionIcon active />Export as Region:</strong> On by default. VERB temporarily disables this control to render the decay after your selection.
                   The violet filled-clip icon shows waveform handles extending beyond the region;
                   OFF shows only the short gray waveform. Hover for an explanation.
                   Retains full processed media and editable handles. Turn it off to export only the
@@ -552,7 +583,7 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                 <p>
                   <strong class="text-[var(--text-main)]">Fill for one sound:</strong> A Pro Tools
                   time selection limits the placed region. A shorter sound stops at its own end,
-                  without repetition or padding. Export as Region keeps handles beyond the visible
+                  without repetition or padding. With VERB off, Export as Region keeps handles beyond the visible
                   region.
                 </p>
                 <p>
@@ -590,7 +621,11 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                 <p>
                   Generated names use Description_Category_Library_Source, up to 150 characters
                   including ID, processing/channel suffixes and extension. Truncation prioritizes
-                  Source, Description, Library, then Category.
+                  Source, Description, Library, then Category. Settings → Pro Tools → Simplify
+                  filenames when spotting optionally replaces accents with plain letters and
+                  symbols with underscores. It remembers the choice, starts off and applies to
+                  Local, Internet, macros and multiple selections. Source names and metadata stay
+                  unchanged; media UIDs and verified Smart Transfer remain stable.
                 </p>
               </div>
             </div>
@@ -657,9 +692,15 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                   the active catalog. Click Local to return to its results.
                 </p>
                 <p>
-                  File → Close Library returns to Browse Local Libraries, where you can add, open or
+                  The X beside the current library name closes it and returns to Browse Local Libraries, where you can add, open or
                   remove a library. Offline catalogs stay searchable; listening, editing and Spot
                   require available source media.
+                </p>
+                <p>
+                  If a mounted drive still appears offline, click Reconnect… beside the existing library
+                  and choose its original soundbank folder. Check the folder before confirming. Open the
+                  same catalog to keep its Sync Points. Matching saved signatures can be reused after
+                  a remount. Check Settings → Similarity Engine before starting another scan.
                 </p>
                 <p>
                   <strong class="text-[var(--text-main)]">Settings → Update Library:</strong>{' '}
@@ -685,22 +726,40 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                   after the last completed file, even after restarting. Update waveforms starts a
                   fresh pass for new or changed indexed files and retries failures, reusing valid
                   caches. Preparation continues with Settings closed and yields to listening and
-                  Spot. Changing or reindexing the library stops it safely. Zoom detail loads on
-                  demand.
+                  Spot. Changing or reindexing the library stops it safely.
                 </p>
                 <p>
                   <strong class="text-[var(--text-main)]">Settings → Duplicate Finder:</strong>{' '}
                   Scans complete decoded audio, independently of metadata or encoding. Matching
                   requires the same sample rate, channel count, channel order and every sample.
                   Split sets count as one sound. Stop/Resume preserves completed comparisons;
-                  subsequent scans reuse unchanged files. Copies appear side by side with their
-                  metadata and paths, unchecked by default. Select the copies to discard; at least
+                  subsequent scans reuse unchanged files. A compact table compares metadata and
+                  paths, with 20, 50 or 100 groups per page and direct page navigation. Expand a
+                  group to load further copies; initially only 50 groups with two copies each are
+                  loaded (at most 100 files). Browsing remains available during date preparation.
+                  Expand a
+                  filename to inspect complete metadata and split-channel paths. On opening, extra
+                  copies across every group are selected, keeping the newest file modification date
+                  unchecked. Split sets use their latest modified channel; equal dates use stable
+                  filename/ID order. Groups with unreadable dates stay unchecked. Date preparation
+                  uses source-versioned cached dates across launches, shows progress and can be
+                  stopped; an older cache fills missing dates once. It never moves files. Reset to newest rereads
+                  dates and reapplies defaults. You can change the checkboxes manually. The Select
+                  extras actions check only displayed copies in a group or page,
+                  keeping the first unchecked displayed copy of each group and preserving existing
+                  choices. Selections remain across pages; Clear page and Clear selection undo them.
+                  Large groups load further copies on demand. Review the copies to discard; at least
                   one complete copy per group must remain. The red Trash button requires native
                   confirmation, rechecks complete audio and retained files, then uses macOS Trash.
+                  Send next 100 selected processes a bounded batch; Send all selected processes the
+                  entire selection. Immediate busy feedback, elapsed time and per-stage counters
+                  cover waiting, preparation, confirmation, rechecking, verification and moves.
+                  Cancel stops before another sound; a split set already moving finishes together.
+                  Only moved sounds leave the selection, so remaining work is retained.
                   There is no permanent-delete fallback. Library, current waveform caches and
                   similarity records are reconciled after moves. A failed split move leaves its
                   remaining members unavailable; restore moved channels from Trash and Update
-                  Library to repair that set. Up to 10,000 sounds can be moved per operation.
+                  Library to repair that set. Up to 100,000 sounds can be moved per operation.
                   Interrupted index cleanup resumes when reopening the library; this recovery never
                   moves audio. Closing SS cancels verification or confirmation, finishes a split
                   set already being moved, and stops before the next sound.
@@ -720,7 +779,8 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                 <p>
                   The macOS menu bar keeps only Slip Sound PT. Use ⌘Q to quit, including with no
                   window open. Standard editing and window shortcuts remain available. Library
-                  actions use the File menu inside the application window. ⌘V pastes into the
+                  actions use the library button and its X at the bottom left. Settings is between
+                  Loop Playback and Quick Help at the bottom right, including without an open library. ⌘V pastes into the
                   focused field, including Keyboard Maestro's Insert Text by Pasting.
                 </p>
                 <p>
@@ -759,7 +819,7 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                   files are identical.
                 </p>
                 <p>
-                  File → Settings → Similarity Engine offers the local 34 MB model download and Scan
+                  Settings → Similarity Engine offers the local 34 MB model download and Scan
                   entire library. Both start only when requested. Find Similar is available
                   automatically for a selected sound with a current saved analysis. Closing Settings
                   lets scanning continue in the background. Pause scan or quit to retain the last
@@ -796,10 +856,21 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                   scanning.
                 </p>
                 <p>
+                  <strong class="text-[var(--text-main)]">Find Similar from Selection…:</strong>{' '}
+                  Drag a region in the Local waveform, then right-click the waveform or its result
+                  row and choose this option. Only the selected source audio is encoded; speed changes,
+                  PHAT, VERB, Clip Gain and Sum to Mono are excluded. Short regions use their complete audio;
+                  regions longer than 10 seconds use beginning, middle and end excerpts within
+                  In/Out. The local audio model and an analyzed target library are required, but the
+                  reference sound itself does not need a saved signature. This temporary query
+                  never replaces a whole-file signature. The source stays first, and search history
+                  retains the exact In/Out bounds so the region search can be repeated.
+                </p>
+                <p>
                   <strong class="inline-flex items-center gap-1.5 align-middle text-[var(--text-main)]"><ClapTextSearchIcon />CLAP Text Search:</strong>{' '}
                   The bubble between the fingerprint and Shuffle searches audio from a written
                   description, independently of filenames and metadata. Download the optional
-                  129 MB text model in File → Settings → Similarity Engine; pause an active scan
+                  129 MB text model in Settings → Similarity Engine; pause an active scan
                   before downloading. Existing audio signatures are reused without a rescan.
                   Click the bubble, describe a sound in English and press Enter. Typing does not
                   launch a search. The active button is yellow; click again to restore normal search.
@@ -856,11 +927,11 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
               <div class="flex flex-col gap-3 text-md text-[var(--text-muted)]">
                 <p>
                   Internet searches Openverse, Wikimedia Commons, Archive.org, NASA and GBIF without
-                  API keys. Freesound is added after API key validation in File → Settings → API
+                  API keys. Freesound is added after API key validation in Settings → API
                   Keys → Freesound. The selected source is remembered across restarts; Openverse is
                   used if that source is unavailable. Choose a source or enable Search All Sources,
                   unchecked by default. Select a result to download its audio with progress and
-                  Cancel, then use the same waveform, region, varispeed, mono and Prepare &amp; Spot
+                  Cancel, then use the same waveform, region, speed, FX, mono and Prepare &amp; Spot
                   controls. A local library is not required.
                 </p>
                 <p>
@@ -879,7 +950,7 @@ export default function HelpModal(props: { isOpen: boolean; onClose: () => void 
                   independent of this disposable cache.
                 </p>
                 <p>
-                  File → Settings → API Keys → Freesound guides setup in three steps. Step 1
+                  Settings → API Keys → Freesound guides setup in three steps. Step 1
                   provides URL and Callback URL values to copy and save on Freesound's website; the
                   callback must match exactly, including its final slash. In step 2, enter the
                   Client ID and API key from that same application, then Validate &amp; Save for

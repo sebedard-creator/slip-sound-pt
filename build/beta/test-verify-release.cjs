@@ -64,6 +64,7 @@ test('refuses a personal preferences file in the actual application archive', as
 test('accepts the bundled CLAP license notice', async () => {
   await imageFixture(async ({ mount, resources, stage }) => {
     fs.writeFileSync(path.join(stage, 'resources', 'similarity-NOTICE.txt'), 'CLAP model and runtime license notices');
+    fs.writeFileSync(path.join(stage, 'resources', 'time-stretch-NOTICE.txt'), 'Signalsmith Stretch MIT license notices');
     await asar.createPackage(stage, path.join(resources, 'app.asar'));
     assert(inspectPayload(mount).archiveEntries > 0);
   });

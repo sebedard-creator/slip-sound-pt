@@ -54,7 +54,7 @@ printf 'Mise à jour du build existant : %s\n' "$build_root"
 # Remove obsolete source files when reusing a previous build directory.
 /usr/bin/rsync -a --delete "$source_root/src/" "$build_root/src/"
 /usr/bin/rsync -a --delete "$source_root/resources/" "$build_root/resources/"
-tar -C "$source_root" -cf - ptsl-local build/beta/build-ffmpeg.sh build/beta/package-macos.py build/beta/test-package-macos.py build/beta/verify-release.cjs build/entitlements.mac.plist \
+tar -C "$source_root" -cf - ptsl-local build/timeStretchPlugin.ts build/beta/build-ffmpeg.sh build/beta/package-macos.py build/beta/test-package-macos.py build/beta/verify-release.cjs build/entitlements.mac.plist \
   | tar -C "$build_root" -xf -
 cp "$source_root/package.json" "$source_root/package-lock.json" \
   "$source_root/electron.vite.config.ts" "$source_root/tsconfig.json" \
@@ -68,8 +68,9 @@ if ! "$ffmpeg" -hide_banner -filters 2>/dev/null | /usr/bin/grep -E '[[:space:]]
    ! "$ffmpeg" -hide_banner -encoders 2>/dev/null | /usr/bin/grep -E '[[:space:]]pcm_f64le[[:space:]]' >/dev/null ||
    ! "$ffmpeg" -hide_banner -encoders 2>/dev/null | /usr/bin/grep -E '[[:space:]]flac[[:space:]]' >/dev/null ||
    ! "$ffmpeg" -hide_banner -muxers 2>/dev/null | /usr/bin/grep -E '[[:space:]]flac[[:space:]]' >/dev/null ||
+   ! "$ffmpeg" -hide_banner -demuxers 2>/dev/null | /usr/bin/grep -E '[[:space:]]f32le[[:space:]]' >/dev/null ||
    ! "$ffmpeg" -hide_banner -muxers 2>/dev/null | /usr/bin/grep -E '[[:space:]]rawvideo[[:space:]]' >/dev/null; then
-  printf '\nActivation des fonctions audio requises (dont Duplicate Finder en float64) : recompilation de FFmpeg une seule fois.\n'
+  printf '\nActivation des fonctions audio requises (Time Compress/Expand et Duplicate Finder) : recompilation de FFmpeg une seule fois.\n'
   export MACOSX_DEPLOYMENT_TARGET=12.0
   export CFLAGS="-mmacosx-version-min=12.0"
   export LDFLAGS="-mmacosx-version-min=12.0"

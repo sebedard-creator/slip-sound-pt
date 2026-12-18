@@ -6,6 +6,34 @@ import { mediaDescription } from './catalog'
 const id = '123456abcdef'
 
 describe('generated media filenames', () => {
+  it('reserves the full TCE suffix, UID and split-channel extension within 150 characters', () => {
+    const name = mediaFilename({ description: 'x'.repeat(200) }, id, 'wav', '__tce0.1__mono', '.R')
+    expect(name).toHaveLength(150)
+    expect(name.endsWith(`__tce0.1__mono_${id}.R.wav`)).toBe(true)
+  })
+  it('optionally transliterates accents and ligatures and excludes punctuation from every naming field', () => {
+    const fields = { description: 'Porte éèïà @#(@*@)%%*#)*??))(!@*$)\\*?', category: 'Foley!?',
+      library: 'Québec', source: 'Réc01' }
+    expect(mediaFilename(fields, id, 'wav', '', '', true)).toBe(`Porte eeia_Foley_Quebec_Rec01_${id}.wav`)
+    expect(mediaFilename({ fallback: 'Ææ Œœ Øø Łł ßẞ Đđ Ðð Þþ' }, id, 'wav', '', '', true))
+      .toBe(`AEae OEoe Oo Ll ssSS Dd Dd Thth_${id}.wav`)
+    expect(mediaFilename({ fallback: 'e\u0301te\u0301.wav' }, id, 'wav', '', '', true)).toBe(`ete_wav_${id}.wav`)
+    expect(mediaFilename(fields, id)).toContain('éèïà @#(')
+    expect(fields.library).toBe('Québec')
+  })
+
+  it('applies ASCII cleanup before allocating names, retains channel suffixes and handles symbol-only names', () => {
+    const fields = { description: 'é@🎧'.repeat(150), category: 'C'.repeat(40), library: 'L'.repeat(40),
+      source: 'S'.repeat(40) }
+    const name = mediaFilename(fields, id, 'wav', '__vs0.01__mono', '_CH08', true)
+    expect(name).toMatch(/^[A-Za-z0-9 _.-]+$/)
+    expect(name).toHaveLength(150)
+    expect(name).toContain('S'.repeat(40))
+    expect(name).toMatch(/__vs0\.01__mono_123456abcdef_CH08\.wav$/)
+    expect(mediaFilename({ fallback: '@#(@*@)%%*#)*??))(!@*$)\\*?' }, id, 'wav', '', '.R', true))
+      .toBe(`audio_${id}.R.wav`)
+  })
+
   it('shares the canonical Description with editing and naming, including intentional clears and old catalogs', () => {
     const bwf = { description: 'Physical BWF text' }
     for (const metadata of [{ description: 'Soundminer text', bwf }, { description: '', bwf }, { bwf }]) {

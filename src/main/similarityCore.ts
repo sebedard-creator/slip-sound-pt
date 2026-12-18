@@ -1,3 +1,4 @@
+import type { SimilarityRelink } from './similarityRelink'
 import { DatabaseSync } from 'node:sqlite'
 import { randomBytes } from 'node:crypto'
 import { SIMILARITY_DIMENSIONS, SIMILARITY_FORMAT, SIMILARITY_WINDOW_SECONDS } from '../shared/similarity'
@@ -105,7 +106,7 @@ export function saveSignature(db: DatabaseSync, signature: Signature): void {
 export function currentSimilarityCandidates(
   catalog: DatabaseSync,
   index: DatabaseSync,
-  device?: string
+  device?: string, relink?: SimilarityRelink
 ): (id: number) => Promise<string | undefined> {
   const source = catalog.prepare(`SELECT s.path, s.file_key, g.version AS split_version
     FROM sounds s LEFT JOIN sound_groups g ON g.primary_path=s.path
@@ -116,11 +117,12 @@ export function currentSimilarityCandidates(
     const sound = source.get(id) as { path: string; file_key: string | null; split_version: string | null } | undefined
     if (!sound) return undefined
     const saved = signature.get(id)
-    if (!saved || saved.path !== sound.path) return undefined
+    if (!saved || typeof saved.path !== 'string' || typeof saved.stamp !== 'string') return undefined
     // Older catalogs can have an existing analysis before their file key was filled in.
     const indexed = sound.split_version ??
       (device && sound.file_key ? indexedAudioFileVersion(sound.path, device, sound.file_key) : undefined)
     const stamp = indexed ?? await audioSourceVersion(sound.path).catch(() => undefined)
-    return stamp === saved.stamp ? sound.path : undefined
+    if (saved.path === sound.path && stamp === saved.stamp) return sound.path
+    return relink?.accepts(id, { path: saved.path, stamp: saved.stamp }) ? sound.path : undefined
   }
 }

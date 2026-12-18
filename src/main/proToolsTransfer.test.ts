@@ -8,7 +8,7 @@ import * as fileSystem from 'node:fs/promises'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getFfmpegPath } from './export'
 import * as audioExport from './export'
-import { prepareProToolsTransfer, validateTransferTarget } from './proToolsTransfer'
+import { prepareProToolsTransfer, validateProToolsTransfer, validateTransferTarget } from './proToolsTransfer'
 import type { ProToolsTransfer, ProToolsTransferRequest } from '../shared/proTools'
 import { ProToolsTransferRegistry, TRANSFER_REGISTRY, type TransferMetadata } from './proToolsTransferRegistry'
 import { assertMediaIdentity, readMediaIdentity } from '../../ptsl-local/media-identity.cjs'
@@ -87,6 +87,39 @@ async function stereo(): Promise<{ sourcePath: string; bytes: Buffer }> {
   await writeFile(sourcePath, bytes)
   return { sourcePath, bytes }
 }
+
+it.each(['interleaved', 'split-mono'] as const)('cleans spotting filenames without changing source audio or UIDs and reuses them after restart (%s)', async channels => {
+  const { sourcePath, bytes } = await stereo()
+  const request: ProToolsTransferRequest = { sourcePath, preserveHandles: true, region: null,
+    naming: { description: 'Porte éèïà @#()%%*!?', category: 'Foley?!', library: 'Québec', source: 'Réc01' },
+    profile: { sampleRate: 48000, bitDepth: 16, channels } }
+  const original = await prepareProToolsTransfer(request, root)
+  const cleaned = await prepareProToolsTransfer({ ...request, asciiFilenames: true }, root)
+  for (const [index, file] of cleaned.files.entries()) {
+    expect(basename(file.path)).toMatch(/^Porte eeia_Foley_Quebec_Rec01_[a-f0-9]{12}(?:\.[LR])?\.wav$/)
+    expect(file.path).not.toBe(original.files[index].path)
+    expect(file.sha256).toBe(original.files[index].sha256)
+    const uid = (path: string): string => basename(path).match(/_([a-f0-9]{12})(?:\.[LR])?\.wav$/)![1]
+    expect(uid(file.path)).toBe(uid(original.files[index].path))
+  }
+  const published = (await readdir(root)).sort()
+  const repeated = await prepareProToolsTransfer({ ...request, asciiFilenames: true }, root)
+  expect(repeated.files).toEqual(cleaned.files)
+  vi.resetModules()
+  const restarted = await import('./proToolsTransfer')
+  const resumed = await restarted.prepareProToolsTransfer({ ...request, asciiFilenames: true }, root)
+  expect(resumed.files).toEqual(cleaned.files)
+  expect((await readdir(root)).sort()).toEqual(published)
+  const restored = await restarted.prepareProToolsTransfer(request, root)
+  expect(restored.files).toEqual(original.files)
+  expect(await readFile(sourcePath)).toEqual(bytes)
+})
+
+it('rejects an invalid backend filename preference before preparing media', () => {
+  expect(() => validateProToolsTransfer({ sourcePath: join(root, 'sound.wav'), region: null,
+    asciiFilenames: 'true' as unknown as boolean,
+    profile: { sampleRate: 48000, bitDepth: 16, channels: 'interleaved' } })).toThrow('simplify')
+})
 
 it('changes Sync Point placement without changing rendered media identity or registry records', async () => {
   const { sourcePath } = await stereo()

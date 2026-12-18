@@ -1,9 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
-import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
 import { readFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { audioInputs, audioMapping, audioSourceVersion, splitAudioSource } from './audioSource'
+import { audioSourceVersion } from './audioSource'
+import { analyzeSimilarityAudio } from './similarityAudio'
 import { getSoundByPath } from './db'
 import type { OpenCatalog } from './catalogs'
 import { catalogOnline } from './indexer'
@@ -11,13 +10,14 @@ import { SimilarityRanking } from './similarityRanking'
 import { similarityCachePath } from './similarityCache'
 import { loadClapTextEncoder } from './clapTextEncoder'
 import { clapTextQuery } from '../shared/clapText'
+import { SimilarityRelink } from './similarityRelink'
 import { SimilarityResults } from './similarityResults'
 import { countCatalogScanSounds, extendCatalogScan } from './catalogScan'
 import { currentSimilarityCandidates, normalizeSignature, openSimilarityIndex, readSignature, saveSignature,
-  signatureCount, similarityWindows, strongestChannel, beginSimilarityScan, readSimilarityScan,
+  signatureCount, beginSimilarityScan, readSimilarityScan,
   saveSimilarityScan, advanceSimilarityScan, similarityScanPage, type Signature } from './similarityCore'
-import { SIMILARITY_SAMPLE_RATE, SIMILARITY_WINDOW_SECONDS,
-  type SimilarityStatus, type SimilaritySearch, type SimilarityReferenceStatus, type SimilarityPageRequest } from '../shared/similarity'
+import { similarityRegionRequest,
+  type SimilarityStatus, type SimilaritySearch, type SimilarityReferenceStatus, type SimilarityPageRequest, type SimilarityRegionRequest } from '../shared/similarity'
 
 if (!process.send || !process.connected) throw new Error('The similarity runtime requires a local IPC parent.')
 const config = JSON.parse(process.argv[2]) as { catalog: string; index: string; model: string; ffmpeg: string; source?: OpenCatalog['source']; priority?: number }
@@ -29,6 +29,7 @@ let resumePriority: (() => void) | undefined
 let activePhase: 'analyze' | 'search' = 'analyze'
 let encoder: Promise<{ encode: (samples: Float32Array) => Promise<Float32Array> }> | undefined
 let textEncoder: ReturnType<typeof loadClapTextEncoder> | undefined
+let relink: SimilarityRelink | undefined
 let ranking: SimilarityRanking | undefined
 let textResults: SimilarityResults | undefined
 let opening: Promise<void> | undefined
@@ -51,6 +52,10 @@ function databases(): Promise<void> {
   catalog.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-8192')
   send({ loading: 'Counting saved audio signatures…' })
   status.indexed = signatureCount(index)
+  if (config.source) {
+    send({ loading: 'Checking saved signatures against the library volume…' })
+    relink = new SimilarityRelink(catalog, index, config.source.folder, config.source.identity.split(':')[0], config.source.cacheIdentity)
+  }
   const scan = readSimilarityScan(index)
   if (scan) status = { ...status, ...scan, scan, phase: 'idle', message: scan.complete ? 'Previous library scan complete.' : 'Saved scan ready to resume.' }
   })()
@@ -112,38 +117,6 @@ async function model(): Promise<Awaited<NonNullable<typeof encoder>>> {
   return encoder
 }
 
-async function excerpt(path: string, channels: number, start: number, signal: AbortSignal): Promise<Float32Array> {
-  const split = await splitAudioSource(path)
-  signal.throwIfAborted()
-  return new Promise((resolve, reject) => {
-    const args = ['-hide_banner', '-nostdin', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-filter_threads', '1', '-filter_complex_threads', '1',
-      ...audioInputs(path, split, start), ...audioMapping(split, [
-        `aresample=${SIMILARITY_SAMPLE_RATE}`, `atrim=end_sample=${SIMILARITY_SAMPLE_RATE * SIMILARITY_WINDOW_SECONDS}`
-      ]), '-threads', '1', '-c:a', 'pcm_f32le', '-f', 'f32le', 'pipe:1']
-    const child = spawn(config.ffmpeg, args, { windowsHide: true })
-    const parts: Buffer[] = []; let bytes = 0, stderr = '', failure: Error | undefined
-    const abort = (): void => { child.kill() }
-    const timer = setTimeout(() => { failure = new Error('Similarity audio decoding stalled.'); child.kill() }, 30000)
-    signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort()
-    child.stdout.on('data', (part: Buffer) => {
-      timer.refresh(); bytes += part.length
-      if (bytes > (SIMILARITY_WINDOW_SECONDS + 1) * SIMILARITY_SAMPLE_RATE * channels * 4) {
-        failure = new Error('Decoded similarity excerpt exceeds its limit.'); child.kill()
-      } else parts.push(part)
-    })
-    child.stderr.on('data', (part: Buffer) => { stderr = (stderr + part.toString()).slice(-2000) })
-    child.on('error', error => { failure = error })
-    child.on('close', code => {
-      clearTimeout(timer); signal.removeEventListener('abort', abort)
-      if (signal.aborted) reject(signal.reason)
-      else if (failure || code !== 0) reject(failure ?? new Error(stderr || 'Similarity audio decoding failed.'))
-      else {
-        try { resolve(strongestChannel(Buffer.concat(parts), channels).subarray(0, SIMILARITY_SAMPLE_RATE * SIMILARITY_WINDOW_SECONDS)) } catch (error) { reject(error) }
-      }
-    })
-  })
-}
-
 function row(id: number): { id: number; path: string; duration: number; channels: number } {
   const found = catalog.prepare(`SELECT id,path,duration,channels FROM sounds s WHERE id=? AND coalesce(missing,0)=0
     AND NOT EXISTS(SELECT 1 FROM sound_members sm WHERE sm.path=s.path)`).get(id) as
@@ -157,24 +130,10 @@ async function signature(id: number, signal: AbortSignal): Promise<{ value: Sign
   const sound = row(id), stamp = await audioSourceVersion(sound.path)
   signal.throwIfAborted()
   const previous = readSignature(index, id)
-  if (previous?.path === sound.path && previous.stamp === stamp) return { value: previous, reused: true, added: false }
-  const vectors: Float32Array[] = [], hash = createHash('sha256').update(String(sound.duration))
+  if (previous && ((previous.path === sound.path && previous.stamp === stamp) || relink?.accepts(id, previous, stamp))) return { value: previous, reused: true, added: false }
   const engine = await model()
-  for (const start of similarityWindows(sound.duration)) {
-    await waitForPriority(signal)
-    signal.throwIfAborted()
-    const samples = await excerpt(sound.path, sound.channels, start, signal)
-    if (!samples.some(value => value !== 0)) continue
-    hash.update(String(start)); hash.update(Buffer.from(samples.buffer))
-    const vector = await engine.encode(samples)
-    signal.throwIfAborted(); vectors.push(vector)
-  }
-  if (!vectors.length) throw new Error('No audible samples were found in the analyzed excerpts.')
-  const average = new Float32Array(vectors[0].length)
-  for (const vector of vectors) for (let i = 0; i < average.length; i++) average[i] += vector[i] / vectors.length
-  if (await audioSourceVersion(sound.path) !== stamp) throw new Error('Audio changed during similarity analysis. Retry this sound.')
-  signal.throwIfAborted()
-  const value = { id, path: sound.path, stamp, fingerprint: hash.digest('hex'), vector: normalizeSignature(average) }
+  const value = { id, ...await analyzeSimilarityAudio({ ...sound, stamp }, config.ffmpeg,
+    engine.encode, signal, () => waitForPriority(signal)) }
   saveSignature(index, value)
   // A disposable RAM cache must not turn a successfully saved signature into an analysis failure.
   try { ranking?.update(value) } catch { ranking = undefined }
@@ -190,13 +149,14 @@ async function reference(id: number): Promise<{ status: SimilarityReferenceStatu
     const sound = row(id), saved = readSignature(index, id)
     if (!saved) return { status: { available: false, message: 'This clip has not been analyzed yet. Run or resume the library scan in Settings → Similarity Engine.' } }
     if (!await sourceOnline()) return { status: { available: false, message: 'Reconnect the Local library before using this clip.' } }
-    if (saved.path !== sound.path || saved.stamp !== await audioSourceVersion(sound.path))
+    const stamp = await audioSourceVersion(sound.path)
+    if ((saved.path !== sound.path || saved.stamp !== stamp) && !relink?.accepts(id, saved, stamp))
       return { status: { available: false, message: 'This clip has changed since its analysis. Rescan the library in Settings → Similarity Engine.' } }
     return { status: { available: true, message: 'Find sounds similar to the selected clip across the analyzed Local library' }, value: saved }
   } catch { return { status: { available: false, message: 'The source audio or its analysis could not be checked. Reconnect the library and rescan if needed.' } } }
 }
 
-async function handleRequest({ id, kind, request }: { id: number; kind: string; request?: number | string | SimilarityPageRequest }): Promise<void> {
+async function handleRequest({ id, kind, request }: { id: number; kind: string; request?: number | string | SimilarityPageRequest | SimilarityRegionRequest }): Promise<void> {
   let stopped = false
   let createdResults: SimilarityResults | undefined
   try {
@@ -272,7 +232,7 @@ async function handleRequest({ id, kind, request }: { id: number; kind: string; 
           : paused ? 'Library disconnected. Reconnect and resume from the saved position.'
           : 'Scan paused. Resume continues after the last completed file, including after restart.' })
         send({ id, value: status })
-      } else if (kind === 'search' || kind === 'search-text') {
+      } else if (kind === 'search' || kind === 'search-text' || kind === 'search-region') {
         activePhase = 'search'
         if (!signatureCount(index)) throw new Error('Scan some library sounds in Settings → Similarity Engine first.')
         let query: Pick<Signature, 'vector'> & Partial<Pick<Signature, 'id' | 'fingerprint'>>
@@ -285,6 +245,16 @@ async function handleRequest({ id, kind, request }: { id: number; kind: string; 
           const encode = await textEncoder
           await waitForPriority(controller.signal)
           query = { vector: await encode(text, controller.signal) }
+        } else if (kind === 'search-region') {
+          const selection = similarityRegionRequest(request), sound = row(selection.id)
+          if (sound.path !== selection.path) throw new Error('The selected source changed. Select the region again.')
+          if (!await sourceOnline()) throw new Error('The library is offline. Reconnect it before searching.')
+          report({ phase: 'search', message: 'Analyzing the selected source region with local CLAP…' })
+          await waitForPriority(controller.signal)
+          const stamp = await audioSourceVersion(sound.path), engine = await model()
+          controller.signal.throwIfAborted()
+          query = { id: sound.id, ...await analyzeSimilarityAudio({ ...sound, stamp }, config.ffmpeg,
+            engine.encode, controller.signal, () => waitForPriority(controller.signal), selection.region) }
         } else {
           report({ phase: 'search', message: 'Checking the reference signature…' })
           const seed = await reference(request as number)
@@ -293,7 +263,7 @@ async function handleRequest({ id, kind, request }: { id: number; kind: string; 
         }
         controller.signal.throwIfAborted()
         ranking ??= new SimilarityRanking(index, similarityCachePath(config.index))
-        const candidatePath = currentSimilarityCandidates(catalog, index, config.source?.identity.split(':', 1)[0])
+        const candidatePath = currentSimilarityCandidates(catalog, index, config.source?.identity.split(':', 1)[0], relink)
         report({ message: 'Comparing saved similarity signatures…' })
         const loadProgress = (done: number, total: number, phase: import('./similarityRanking').SimilarityLoadPhase): void => report({ message: phase === 'load'
             ? `Loading prepared similarity index ${done.toLocaleString()}/${total.toLocaleString()}…`
@@ -306,7 +276,7 @@ async function handleRequest({ id, kind, request }: { id: number; kind: string; 
         if (kind === 'search-text') {
           const scores = await ranking.score(query.vector, controller.signal, loadProgress, cooperate)
           textResults?.close()
-          createdResults = new SimilarityResults(catalog, index, config.index, config.source?.identity.split(':', 1)[0])
+          createdResults = new SimilarityResults(catalog, index, config.index, config.source?.identity.split(':', 1)[0], relink)
           textResults = createdResults
           await createdResults.build(scores, controller.signal, cooperate,
             (done, total) => report({ message: `Preparing ranked results ${done.toLocaleString()}/${total.toLocaleString()}…` }))

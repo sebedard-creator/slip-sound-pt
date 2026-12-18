@@ -1,3 +1,5 @@
+import * as volumes from './catalogVolume'
+import { spawnSync } from 'node:child_process'
 import {
   mkdir,
   mkdtemp,
@@ -31,7 +33,7 @@ import {
   searchSounds,
   setCategory
 } from './db'
-import { reindexFolder } from './indexer'
+import { LibraryUpdate, libraryOfflineReason, reindexFolder } from './indexer'
 import { similarityCachePath, similarityIndexPath } from './similarityCache'
 
 vi.mock('./catalogReaders', () => ({
@@ -132,10 +134,117 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await rm(temp, { recursive: true, force: true })
 })
 
 describe('local professional catalogs', () => {
+  it('reads only the volume UUID from diskutil, rejecting missing or invalid IDs', () => {
+    const uuid = '01234567-89ab-cdef-0123-456789abcdef'
+    const plist = '<key>DiskUUID</key><string>' + uuid + '</string>'
+    expect(volumes.parseVolumeUUID(plist)).toBeUndefined()
+    expect(volumes.parseVolumeUUID('<key>VolumeUUID</key><string>00000000-0000-0000-0000-000000000000</string>')).toBeUndefined()
+    expect(volumes.parseVolumeUUID(plist + '<key>VolumeUUID</key>\n<string>' + uuid + '</string>')).toBe(uuid.toUpperCase())
+  })
+
+  it('adopts an existing catalog then recognizes a new device number without scanning or changing sounds', async () => {
+    await writeFile(join(root, 'source.wav'), wave('<BWFXML/>'))
+    const first = await activateCatalog(storage, root)
+    const identity = first.source.identity
+    const uuid = '01234567-89AB-CDEF-0123-456789ABCDEF'
+    const probe = vi.spyOn(volumes, 'mountedVolume').mockResolvedValue({ uuid, identity })
+    const old = identity.replace(/^\d+/, n => String(BigInt(n) + 1n))
+    const rows = (catalog: typeof first) => catalog.db.prepare('SELECT * FROM sounds').all()
+    const progress = (catalog: typeof first) => JSON.parse(String(catalog.db.prepare(
+      "SELECT value FROM settings WHERE key='library-update'").get()?.value))
+    await reindexFolder(first.db, root)
+    first.db.exec('UPDATE sounds SET popularity=42, sync_point_sample=1234')
+    const sounds = rows(first)
+    const saved = progress(first)
+    first.db.close()
+    const migrated = await activateCatalog(storage, root)
+    try {
+      expect(migrated.db.prepare("SELECT value FROM settings WHERE key='volume-uuid'").get()?.value).toBe(uuid)
+      expect(rows(migrated)).toEqual(sounds)
+      expect(progress(migrated)).toEqual(saved)
+      migrated.db.prepare('UPDATE catalog_source SET identity=?').run(old)
+      migrated.db.prepare("UPDATE settings SET value=? WHERE key='library-update'").run(JSON.stringify({ ...saved, identity: old }))
+    } finally { migrated.db.close() }
+
+    for (const observed of [undefined, { uuid: 'other', identity }, { uuid, identity: identity.replace(/:\d+:/, ':999999999999999999999:') }]) {
+      probe.mockResolvedValueOnce(observed)
+      const offline = await activateCatalog(storage, root)
+      try {
+        expect(offline.source.identity).toBe(old)
+        expect(await catalogOnline(offline.source)).toBe(false)
+        expect(rows(offline)).toEqual(sounds)
+      } finally { offline.db.close() }
+    }
+    const restored = await activateCatalog(storage, root)
+    try {
+      expect(restored.source.identity).toBe(identity)
+      expect(restored.source.cacheIdentity).toBe(old)
+      const diagnostic = restored.db.prepare("SELECT value FROM settings WHERE key='last-volume-change'").get()
+      expect(JSON.parse(String(diagnostic?.value))).toMatchObject({ changed: ['device number'], uuidMatched: true })
+      expect(await catalogOnline(restored.source)).toBe(true)
+      expect(await reconnectCatalog(storage, restored, root)).toBe('recognized')
+      expect(rows(restored)).toEqual(sounds)
+      expect(progress(restored)).toEqual(saved)
+      expect(restored.filename).toBe(first.filename)
+    } finally { restored.db.close() }
+  })
+
+  it('does not accept a different volume even if the OS reused all three identifiers', async () => {
+    const catalog = await activateCatalog(storage, root)
+    const identity = catalog.source.identity
+    catalog.db.exec("INSERT INTO settings VALUES('volume-uuid','original')")
+    catalog.db.close()
+    vi.spyOn(volumes, 'mountedVolume').mockResolvedValue({ uuid: 'replacement', identity })
+    await expect(activateCatalog(storage, root)).rejects.toThrow('different volume')
+  })
+
+  it('recovers the saved folder after a writer dies with an uncommitted transaction', async () => {
+    const first = await activateCatalog(storage, root)
+    const { filename, source } = first
+    first.db.close()
+    const writer = spawnSync(process.execPath, ['-e', `
+      const db = new (require('node:sqlite').DatabaseSync)(process.argv[1])
+      db.exec("UPDATE catalog_source SET opened_at = opened_at + 1")
+      db.exec("BEGIN IMMEDIATE; UPDATE catalog_source SET identity = 'uncommitted'")
+      require('node:fs').writeSync(1, 'ready')
+      process.kill(process.pid, 'SIGKILL')
+    `, filename], { encoding: 'utf8', timeout: 10000 })
+    expect(writer.stdout).toBe('ready')
+    expect(writer.error).toBeUndefined()
+    expect(writer.status).not.toBe(0)
+    expect(listCatalogs(storage)).toEqual([{ folder: root, openedAt: source.openedAt + 1 }])
+    const reopened = await activateCatalog(storage, root)
+    try {
+      expect(reopened.source.identity).toBe(source.identity)
+      expect(await catalogOnline(reopened.source)).toBe(true)
+    } finally { reopened.db.close() }
+  })
+
+  it('can report Offline with all media unchanged after only a device number mismatch', async () => {
+    await writeFile(join(root, 'source.wav'), wave('<BWFXML/>'))
+    const first = await activateCatalog(storage, root)
+    try {
+      await reindexFolder(first.db, root)
+      const [device, inode, birth] = first.source.identity.split(':')
+      first.db.prepare('UPDATE catalog_source SET identity = ?')
+        .run([BigInt(device) + 1n, inode, birth].join(':'))
+    } finally { first.db.close() }
+    const reopened = await activateCatalog(storage, root)
+    try {
+      expect(await libraryOfflineReason(reopened.source)).toContain('identity has changed')
+      await reconnectCatalog(storage, reopened, root)
+      const job = new LibraryUpdate(reopened.db, root, reopened.source.identity, () => {})
+      await job.start()
+      expect(job.status().progress).toMatchObject({ total: 1, unchanged: 1, updated: 0 })
+      expect(await catalogOnline(reopened.source)).toBe(true)
+    } finally { reopened.db.close() }
+  })
+
   it('hides a library without deleting its catalog, indexed records, Popularity or audio', async () => {
     const path = join(root, 'source.wav'),
       bytes = wave('<BWFXML/>')
@@ -255,9 +364,13 @@ describe('local professional catalogs', () => {
       await reindexFolder(catalog.db, root)
       const row = searchSounds(catalog.db, { query: 'Original' })[0]
       catalog.db.prepare('UPDATE sounds SET popularity=37 WHERE id=?').run(row.id)
+      await reconnectCatalog(storage, catalog, root)
+      expect(searchSounds(catalog.db, { query: 'Original' })[0].missing).toBe(false)
       await rename(root, join(temp, 'old-media'))
+      expect(await libraryOfflineReason(catalog.source)).toContain('not found')
       await mkdir(root)
       await writeFile(path, wave('<BWFXML/>', 'Replacement'))
+      expect(await libraryOfflineReason(catalog.source)).toContain('identity has changed')
 
       await reconnectCatalog(storage, catalog, root)
       expect(catalog.source.identity).not.toBe(before)

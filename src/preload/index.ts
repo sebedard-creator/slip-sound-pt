@@ -1,9 +1,9 @@
 import type { SourceSyncPoint } from '../shared/syncPoint'
-import type { DuplicateSettings, DuplicateStatus, DuplicateGroups, DuplicateMembers, DuplicateTrashRequest, DuplicateTrashResult } from '../shared/duplicates'
+import type { DuplicateSettings, DuplicateStatus, DuplicateGroups, DuplicateMembers, DuplicateTrashRequest, DuplicateTrashResult, DuplicateDefaults } from '../shared/duplicates'
 import type { LibraryUpdateSettings, LibraryUpdateStatus } from '../shared/libraryUpdate'
 import type { WebSoundPage, WebSoundSource, WebAudioAsset, WebDownloadProgress } from '../shared/webSounds'
 import type { FreesoundStatus } from '../shared/freesound'
-import type { SimilaritySearch, SimilarityStatus, SimilaritySettings, SimilarityReferenceStatus, SimilarityPageRequest, SimilarityResultPage } from '../shared/similarity'
+import type { SimilaritySearch, SimilarityStatus, SimilaritySettings, SimilarityReferenceStatus, SimilarityPageRequest, SimilarityResultPage, SimilarityRegionRequest } from '../shared/similarity'
 import { clipboard, contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type {
@@ -61,6 +61,8 @@ export interface McpStatus {
 }
 
 const api = {
+  getProToolsAsciiFilenames: (): Promise<boolean> => ipcRenderer.invoke('protools:get-ascii-filenames'),
+  setProToolsAsciiFilenames: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke('protools:set-ascii-filenames', enabled),
   onSimilaritySettingsProgress: (callback: (message: string) => void): (() => void) => {
     const listener = (_event: unknown, message: string): void => callback(message)
     ipcRenderer.on('similarity:settings-progress', listener)
@@ -70,6 +72,8 @@ const api = {
   scanDuplicates: (): Promise<DuplicateStatus> => ipcRenderer.invoke('duplicates:scan'),
   stopDuplicateScan: (): Promise<void> => ipcRenderer.invoke('duplicates:stop'),
   duplicateGroups: (offset = 0, limit = 10): Promise<DuplicateGroups> => ipcRenderer.invoke('duplicates:groups', offset, limit),
+  defaultDuplicateSelection: (refreshDates = false): Promise<DuplicateDefaults> => ipcRenderer.invoke('duplicates:defaults', refreshDates),
+  cancelDuplicateTrash: (): Promise<void> => ipcRenderer.invoke('duplicates:cancel-trash'),
   duplicateMembers: (key: string, offset = 0, limit = 20): Promise<DuplicateMembers> => ipcRenderer.invoke('duplicates:members', key, offset, limit),
   trashDuplicates: (input: DuplicateTrashRequest): Promise<DuplicateTrashResult> => ipcRenderer.invoke('duplicates:trash', input),
   onDuplicateProgress: (callback: (status: DuplicateStatus) => void): (() => void) => {
@@ -87,7 +91,7 @@ const api = {
     folder: string
   ): Promise<{ libraries: RecentEntry[]; current: CatalogView | null; error?: string }> =>
     ipcRenderer.invoke('folder:remove-recent', folder),
-  reconnectFolder: (): Promise<CatalogView | null> => ipcRenderer.invoke('folder:reconnect'),
+  reconnectFolder: (folder: string): Promise<CatalogView | null> => ipcRenderer.invoke('folder:reconnect', folder),
   isFolderOnline: (folder: string): Promise<boolean> => ipcRenderer.invoke('folder:online', folder),
   getCurrentFolder: (): Promise<CatalogView | null> => ipcRenderer.invoke('folder:current'),
   getLibraryCounts: (): Promise<{ folder: string; counts: CatalogCounts } | null> => ipcRenderer.invoke('folder:counts'),
@@ -137,6 +141,7 @@ const api = {
   getSimilaritySettings: (): Promise<SimilaritySettings> => ipcRenderer.invoke('similarity:settings'),
   scanSimilarity: (): Promise<SimilarityStatus> => ipcRenderer.invoke('similarity:scan'),
   searchSimilarity: (id: number): Promise<SimilaritySearch> => ipcRenderer.invoke('similarity:search', id),
+  searchSimilarityRegion: (request: SimilarityRegionRequest): Promise<SimilaritySearch> => ipcRenderer.invoke('similarity:search-region', request),
   searchTextSimilarity: (query: string): Promise<SimilaritySearch> => ipcRenderer.invoke('similarity:search-text', query),
   similarityPage: (request: SimilarityPageRequest): Promise<SimilarityResultPage> => ipcRenderer.invoke('similarity:page', request),
   similarityReferenceStatus: (id: number): Promise<SimilarityReferenceStatus> => ipcRenderer.invoke('similarity:reference-status', id),

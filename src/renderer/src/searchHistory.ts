@@ -1,5 +1,7 @@
 import { canSearchLibrary } from './librarySearch'
 import { clapTextQuery } from '../../shared/clapText'
+import { validateSimilarityRegion } from '../../shared/similarity'
+import type { TransferRegion } from '../../shared/proTools'
 
 export const SEARCH_HISTORY_KEY = 'slipsound:search-history'
 export const MAX_SEARCH_HISTORY = 50
@@ -9,6 +11,7 @@ export interface SimilarityHistoryEntry {
   folder: string
   path: string
   filename: string
+  region?: TransferRegion
 }
 export interface ClapTextHistoryEntry { kind: 'clap-text'; folder: string; query: string }
 export type SearchHistoryEntry = string | SimilarityHistoryEntry | ClapTextHistoryEntry
@@ -32,8 +35,10 @@ function normalizeHistory(value: unknown): SearchHistoryEntry[] {
     } else {
       if (!entry || entry.kind !== 'similarity' ||
           ![entry.folder, entry.path, entry.filename].every(text => typeof text === 'string' && text.length > 0 && text.length <= 4096 && !text.includes('\0'))) continue
-      normalized = { kind: 'similarity', folder: entry.folder, path: entry.path, filename: entry.filename }
-      key = JSON.stringify(['similarity', entry.folder, entry.path])
+      let region: TransferRegion | undefined
+      try { if (entry.region !== undefined) region = validateSimilarityRegion(entry.region) } catch { continue }
+      normalized = { kind: 'similarity', folder: entry.folder, path: entry.path, filename: entry.filename, ...(region ? { region } : {}) }
+      key = JSON.stringify(['similarity', entry.folder, entry.path, region?.start ?? null, region?.end ?? null])
     }
     if (seen.has(key)) continue
     seen.add(key)

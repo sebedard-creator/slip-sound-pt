@@ -8,6 +8,7 @@ export function LocalLibraries(props: {
   libraries: RecentEntry[]
   current: CatalogView | null
   busy: boolean
+  onReconnect: (folder: string) => void
   onAdd: () => void
   onOpen: (folder: string) => void
   onRemove: (folder: string) => void
@@ -46,6 +47,7 @@ export function LocalLibraries(props: {
                     </p>
                   </Show>
                 </div>
+                <Button disabled={props.busy} onClick={() => props.onReconnect(entry.folder)}>Reconnect…</Button>
                 <Button disabled={props.busy} onClick={() => props.onOpen(entry.folder)}>
                   Open
                 </Button>

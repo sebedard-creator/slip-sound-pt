@@ -45,7 +45,7 @@ import {
   openDatabase,
   SearchParams
 } from './db'
-import { LibraryUpdate } from './indexer'
+import { LibraryUpdate, libraryOfflineReason } from './indexer'
 import type { LibraryUpdateSettings } from '../shared/libraryUpdate'
 import { beginSpotPopularity } from './popularity'
 import { getSessionAudioFolder } from './proToolsSession'
@@ -88,7 +88,7 @@ import {
 } from './catalogs'
 import { closeCatalogReaders, readCatalog } from './catalogReaders'
 import type { CatalogCounts, CatalogView, ScanResult } from '../shared/catalog'
-import { getMcpEnabled, setMcpEnabled } from './prefs'
+import { getMcpEnabled, setMcpEnabled, getProToolsAsciiFilenames, setProToolsAsciiFilenames } from './prefs'
 import { exportNamedAudio, getFfmpegPath } from './export'
 import { SimilarityLab } from './similarity'
 import type { SimilaritySettings, SimilarityReferenceStatus } from '../shared/similarity'
@@ -542,8 +542,10 @@ app.whenReady().then(() => {
     if (!catalog || catalog.source.folder !== folder) return false
     return catalogOnline(catalog.source)
   })
-  ipcMain.handle('folder:reconnect', async (event) => {
-    if (!mainWindow || !currentCatalog) return null
+  ipcMain.handle('folder:reconnect', async (event, expectedFolder: string) => {
+    if (!mainWindow) return null
+    if (!currentCatalog || currentCatalog.source.folder !== expectedFolder)
+      throw new Error('The active library changed. Select the saved library again.')
     const window = mainWindow
     return withCatalogOperation(async () => {
       const catalog = currentCatalog!
@@ -559,7 +561,7 @@ app.whenReady().then(() => {
         defaultId: 0,
         cancelId: 0,
         message: 'Reconnect this catalog to the selected folder?',
-        detail: `Existing catalog entries will be matched by relative path. Choose the same media collection.\n\n${catalog.source.folder}\n→ ${destination}`
+        detail: `Choose the original library root. A changed folder or disk will restart indexing and mark entries unavailable until matched by relative path.\n\n${catalog.source.folder}\n→ ${destination}`
       })
       if (confirmation.response !== 1) return null
       await closeWaveformPreparation()
@@ -568,8 +570,9 @@ app.whenReady().then(() => {
       await duplicateFinder?.recover()
       await closeDuplicateFinder()
       libraryUpdate = undefined
-      await reconnectCatalog(catalogStorage(), catalog, destination)
+      const action = await reconnectCatalog(catalogStorage(), catalog, destination)
       currentFolder = catalog.source.folder
+      if (action === 'recognized') return catalogView(catalog)
       const scan = await scanCatalog(event.sender, catalog)
       return { ...(await catalogView(catalog)), scan }
     })
@@ -584,9 +587,9 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('library-update:settings', async (): Promise<LibraryUpdateSettings> => {
     const catalog = currentCatalog
-    const online = !!catalog && await catalogOnline(catalog.source)
+    const offlineReason = catalog ? await libraryOfflineReason(catalog.source) : null
     if (catalog !== currentCatalog) throw new Error('The local library changed.')
-    return { library: catalog?.source.folder ?? null, online, status: catalog ? currentLibraryUpdate().status() : null }
+    return { library: catalog?.source.folder ?? null, online: !!catalog && !offlineReason, offlineReason, status: catalog ? currentLibraryUpdate().status() : null }
   })
   ipcMain.handle('library-update:stop', () => libraryUpdate?.stop())
 
@@ -618,7 +621,9 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('duplicates:scan', () => currentDuplicateFinder().start())
   ipcMain.handle('duplicates:stop', () => duplicateFinder?.stop())
+  ipcMain.handle('duplicates:cancel-trash', () => duplicateFinder?.cancelTrash())
   ipcMain.handle('duplicates:groups', (_event, offset: number, limit: number) => currentDuplicateFinder().groups(offset, limit))
+  ipcMain.handle('duplicates:defaults', (_event, refreshDates: boolean = false) => currentDuplicateFinder().defaults(refreshDates))
   ipcMain.handle('duplicates:members', (_event, key: string, offset: number, limit: number) => currentDuplicateFinder().members(key, offset, limit))
   ipcMain.handle('duplicates:trash', async (event, input: DuplicateTrashRequest) => {
     if (process.platform !== 'darwin') throw new Error('Moving duplicates to Trash is available on macOS only.')
@@ -651,6 +656,7 @@ app.whenReady().then(() => {
   ipcMain.handle('similarity:prepare-text', event => currentSimilarity(event.sender).prepare('text'))
   ipcMain.handle('similarity:scan', event => currentSimilarity(event.sender).scan())
   ipcMain.handle('similarity:search', (event, id: number) => currentSimilarity(event.sender).search(id))
+  ipcMain.handle('similarity:search-region', (event, request: unknown) => currentSimilarity(event.sender).searchRegion(request))
   ipcMain.handle('similarity:search-text', (event, query: unknown) => currentSimilarity(event.sender).searchText(query))
   ipcMain.handle('similarity:page', (_event, request: unknown) => {
     if (!currentCatalog || !similarityLab || similarityLab.catalog !== currentCatalog || catalogBusy || metadataWriting)
@@ -1036,11 +1042,16 @@ app.whenReady().then(() => {
         if (!target.name || !target.position || !target.channels || token !== target.token) {
           throw new Error('The Pro Tools target changed. Refresh the target before placing.')
         }
+        const asciiFilenames = getProToolsAsciiFilenames()
         const requestFor = (sourcePath: string, region: ProToolsTransferRequest['region']): ProToolsTransferRequest => ({
           sourcePath,
           region,
+          asciiFilenames,
           varispeed: input.varispeed,
+          preservePitch: input.preservePitch,
           clipGainDb: input.clipGainDb,
+          verb: input.verb,
+          phat: input.phat,
           sumToMono: input.sumToMono,
           preserveHandles: input.preserveHandles === undefined ? true : input.preserveHandles,
           profile: {
@@ -1162,6 +1173,9 @@ app.whenReady().then(() => {
       }
     }
   )
+
+  ipcMain.handle('protools:get-ascii-filenames', () => getProToolsAsciiFilenames())
+  ipcMain.handle('protools:set-ascii-filenames', (_event, enabled: boolean) => setProToolsAsciiFilenames(enabled))
 
   ipcMain.handle('mcp:get-status', () => getMcpStatus())
 

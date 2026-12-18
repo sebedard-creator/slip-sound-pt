@@ -73,6 +73,16 @@ Quittez l'application en cours, puis installez **Slip Sound PT.app** depuis le
 nouveau DMG et lancez-la depuis Applications. L'ancien nom peut encore être
 présent dans Applications ; il ne faut pas le lancer à la place de la nouvelle version.
 
+## Vérifications pour la 1.3.0
+
+- Vérifier la version dans About et Quick Help (? ou F1). Ouvrir la rubrique FX · PHAT & VERB.
+- Comparer PHAT seul, VERB seul et les deux ensemble en écoute et après Spot. Vérifier le témoin bleu, cuivre et hachuré.
+- Essayer SMALL (pièce), MED (corridor) et LONG (grande salle) en mono et en stéréo. Vérifier que la relance conserve le choix et désactive les deux effets.
+- Sélectionner un son suivi d’un autre. Avec VERB et un curseur ponctuel dans Pro Tools, vérifier que seule la réverbération prolonge le premier son. Couper VERB et activer Export as Region pour retrouver les poignées.
+- Après remontage du disque, vérifier la bibliothèque, les Sync Points et les signatures existantes. Si nécessaire, utiliser Reconnect… sur la ligne de la bibliothèque et choisir le dossier d’origine avant toute nouvelle analyse.
+
+Les réponses impulsionnelles sont incluses dans les sources. Voir les [crédits VERB](../../src/shared/verbIR/NOTICE.md) et les [licences TCE](../../resources/time-stretch-NOTICE.txt).
+
 ## Intégration Pro Tools 2024.3.1
 
 Le helper utilise le protocole **PTSL version 3** pour retrouver le chemin de
@@ -94,13 +104,16 @@ Avant l'envoi :
 
 La piste, la session et le curseur sont relus après cette autorisation. Si la
 cible a changé, l'envoi est refusé. Les WAV restent dans le dossier `Audio Files`
-de la session : ils ne sont pas supprimés après l'envoi. Varispeed et Sum to Mono
+de la session : ils ne sont pas supprimés après l'envoi. Varispeed, TCE, PHAT, VERB et Sum to Mono
 utilisent également ce parcours ; le volume d'écoute n'est pas appliqué aux médias envoyés.
 
 Les macros proposent aussi **Clip Gain** (−144 à +36 dB, 0 dB par défaut), rendu dans
 les envois automatiques et manuels associés à leur recherche. Le gain participe à l'UID
 du média ; le même traitement et le même gain réutilisent les médias vérifiés.
 `Update-Spot.command` recompile FFmpeg une fois si le filtre `volume` est absent.
+Time Compress/Expand nécessite aussi le démultiplexeur PCM float32 (`f32le`) :
+le script détecte son absence et recompile FFmpeg une seule fois. Signalsmith
+utilise du WASM local, sans bibliothèque native supplémentaire à installer.
 
 Sélectionner plusieurs sons dans Local puis **Prepare & Spot / ⌘B** les place à la suite,
 sur la même piste, dans l'ordre des résultats. Le lot part du curseur ou du début de la

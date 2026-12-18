@@ -16,7 +16,7 @@ HELPER = ROOT / "ptsl-local" / "spot.cjs"
 APP_NAME = json.loads((ROOT / "package.json").read_text())["productName"]
 BUNDLE_ID = "org.slipsound.beta"  # Stable identity retains existing macOS permissions.
 REQUIRED_COMPILED = (
-    "main/index.js", "main/catalogQuery.js", "main/similarityWorker.js",
+    "main/index.js", "main/catalogQuery.js", "main/similarityWorker.js", "main/timeStretchWorker.js",
     "preload/index.js", "renderer/index.html",
 )
 

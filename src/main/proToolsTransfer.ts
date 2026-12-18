@@ -41,12 +41,16 @@ import { monoFilters, validateSumToMono } from '../shared/mono'
 import { validateClipGainDb } from '../shared/clipGain'
 import {
   validateVarispeed,
+  validatePreservePitch,
+  processingSampleRate,
   varispeedFilters,
-  varispeedSampleRate,
   varispeedSuffix
 } from '../shared/varispeed'
 import type { ProToolsWork } from './proToolsOperation'
 import { renderProToolsAudio } from './proToolsRender'
+import { renderTimeStretch } from './timeStretchRender'
+import { isVerb, tailFrames } from '../shared/verb'
+import { TIME_STRETCH_ENGINE } from '../shared/timeStretch'
 import {
   ProToolsTransferRegistry,
   transferRegistryFolder,
@@ -184,9 +188,14 @@ export function validateProToolsTransfer(request: ProToolsTransferRequest): void
   if (request.preserveHandles !== undefined && typeof request.preserveHandles !== 'boolean') {
     throw new Error('Choose whether to preserve the source handles.')
   }
+  if (request.asciiFilenames !== undefined && typeof request.asciiFilenames !== 'boolean')
+    throw new Error('Choose whether to simplify Pro Tools filenames.')
   if (request.syncPoint !== undefined) validateSyncPoint(request.syncPoint)
+  if (request.verb !== undefined && !isVerb(request.verb)) throw new Error('Invalid VERB preset.')
+  if (request.phat !== undefined && typeof request.phat !== 'boolean') throw new Error('Invalid PHAT option.')
   validateSumToMono(request.sumToMono)
   validateVarispeed(request.varispeed)
+  validatePreservePitch(request.preservePitch)
   validateClipGainDb(request.clipGainDb)
   if (request.padLfe !== undefined && typeof request.padLfe !== 'boolean')
     throw new Error('Invalid 5.0 to 5.1 adaptation.')
@@ -392,6 +401,8 @@ async function prepareTransfer(
 ): Promise<ProToolsTransfer> {
   work.signal?.throwIfAborted()
   validateProToolsTransfer(request)
+  // A selected region must decay into silence rather than the subsequent source audio.
+  if (request.verb && request.region) request = { ...request, preserveHandles: false }
   const bin = getFfmpegPath()
   if (!bin) throw new Error('FFmpeg is unavailable')
   const { sourcePath, profile, region, spot } = request
@@ -488,16 +499,23 @@ async function prepareTransfer(
   if (mono) filters.push(...monoFilters(info.channels))
   if (padLfe) filters.push('pan=5.1|FL=c0|FR=c1|FC=c2|LFE=0*c0|BL=c3|BR=c4')
   const rate = validateVarispeed(request.varispeed)
+  const preservePitch = validatePreservePitch(request.preservePitch)
+  const effectiveRate = processingSampleRate(rate, info.sampleRate, preservePitch)
   const syncOffset = request.syncPoint ? syncPointOutputOffset(request.syncPoint, info.sampleRate, startSample,
     endSample ?? sourceGroup?.frames ?? sourceFrames ?? Number.MAX_SAFE_INTEGER,
-    profile.sampleRate, rate, !!request.preserveHandles) : undefined
-  filters.push(...varispeedFilters(rate, info.sampleRate, profile.sampleRate))
-  if (rate === 1 && profile.sampleRate !== info.sampleRate)
+    profile.sampleRate, rate, !!request.preserveHandles, preservePitch) : undefined
+  const stretch = preservePitch && rate !== 1
+  const processed = stretch || !!request.phat || !!request.verb
+  if (!preservePitch) filters.push(...varispeedFilters(rate, info.sampleRate, profile.sampleRate))
+  if ((preservePitch || rate === 1) && profile.sampleRate !== info.sampleRate)
     filters.push(`aresample=${profile.sampleRate}`)
   const clipGainDb = validateClipGainDb(request.clipGainDb)
-  if (clipGainDb !== 0) filters.push(`volume=${clipGainDb}dB:precision=double`)
+  const postFilters: string[] = []
+  if (clipGainDb !== 0) (request.phat || request.verb ? postFilters : filters).push(`volume=${clipGainDb}dB:precision=double`)
   const split = profile.channels === 'split-mono' && outputChannels > 1
   const copyAudio =
+    !request.verb &&
+    !request.phat &&
     !sourceGroup &&
     sourceFrames !== undefined &&
     !split &&
@@ -524,7 +542,10 @@ async function prepareTransfer(
         channels: outputChannels,
         split: false,
         mono,
-        playbackRate: varispeedSampleRate(rate, info.sampleRate),
+        playbackRate: effectiveRate,
+        ...(request.verb ? { verb: request.verb, verbVersion: request.verb === 'med' ? 3 : 2 } : {}),
+        ...(request.phat ? { phat: 'phat-v1' } : {}),
+        ...(stretch ? { preservePitch: true, stretchEngine: TIME_STRETCH_ENGINE } : {}),
         trim: endSample !== null && !request.preserveHandles ? [startSample, endSample] : null,
         timeReference: spot?.timeReference ?? null,
         // Omit unity gain to retain the exact UIDs of existing unprocessed media.
@@ -538,8 +559,9 @@ async function prepareTransfer(
       nameFields,
       mediaKey.slice(0, 12),
       'wav',
-      varispeedSuffix(rate) + (mono ? '__mono' : ''),
-      split ? channelSuffix(outputChannels, index) : ''
+      varispeedSuffix(rate, preservePitch) + (mono ? '__mono' : '') + (request.phat ? '__phat' : '') + (request.verb ? '__verb-' + request.verb : ''),
+      split ? channelSuffix(outputChannels, index) : '',
+      request.asciiFilenames === true
     )
   )
   const cacheKey = JSON.stringify([await realpath(destination), mediaKey, split, names])
@@ -551,21 +573,26 @@ async function prepareTransfer(
     let outputFrames: number | undefined = cached?.outputFrames
     const files: ProToolsTransfer['files'] = cached ? cached.files.map((file) => ({ ...file })) : []
     if (!cached) {
-      const args = [...input, '-n']
-      const graph = audioGraph(sourceGroup)
+      const outputMask = mono ? 4 : padLfe ? 63 : info.channelMask
+      const rawInput = ['-hide_banner', '-nostdin', '-v', 'error', '-f', 'f32le', '-ar', String(profile.sampleRate), '-ac', String(outputChannels),
+        ...(outputMask ? ['-channel_layout', '0x' + outputMask.toString(16)] : ['-guess_layout_max', '0']), '-i', 'pipe:0']
+      const args = [...(processed ? rawInput : input), '-n']
+      const renderGroup = processed ? undefined : sourceGroup
+      const graph = audioGraph(renderGroup)
+      const renderFilters = processed ? postFilters : filters
       if (split) {
         const branches = names.map((_, index) => `[s${index}]`)
         const maps = branches.map((branch, index) => `${branch}pan=mono|c0=c${index}[out${index}]`)
         args.push(
           '-filter_complex',
-          `${graph.prefix}${sourceGroup ? graph.input : '[0:a:0]'}${filters.join(',')},asplit=${info.channels}${branches.join('')};${maps.join(';')}`
+          `${graph.prefix}${renderGroup ? graph.input : '[0:a:0]'}${renderFilters.length ? renderFilters.join(',') + ',' : ''}asplit=${outputChannels}${branches.join('')};${maps.join(';')}`
         )
       }
-      if (!split && sourceGroup)
-        args.push('-filter_complex', graph.prefix + `${graph.input}${filters.join(',')}[whole]`)
+      if (!split && renderGroup)
+        args.push('-filter_complex', graph.prefix + `${graph.input}${renderFilters.join(',')}[whole]`)
       for (const [index, name] of names.entries()) {
-        args.push('-map', split ? `[out${index}]` : sourceGroup ? '[whole]' : '0:a:0')
-        if (!split && !copyAudio && !sourceGroup) args.push('-af', filters.join(','))
+        args.push('-map', split ? `[out${index}]` : renderGroup ? '[whole]' : '0:a:0')
+        if (!split && !copyAudio && !renderGroup && renderFilters.length) args.push('-af', renderFilters.join(','))
         args.push(
           '-map_metadata',
           '-1',
@@ -584,8 +611,15 @@ async function prepareTransfer(
       const totalSeconds =
         renderedFrames === undefined
           ? undefined
-          : renderedFrames / varispeedSampleRate(rate, info.sampleRate)
-      await renderProToolsAudio(bin, args, work, totalSeconds)
+          : renderedFrames / effectiveRate
+      if (processed) {
+        await renderTimeStretch({ ffmpeg: bin, decodeArgs: [...input, ...audioMapping(sourceGroup, filters),
+          '-vn', '-sn', '-dn', '-c:a', 'pcm_f32le', '-f', 'f32le', 'pipe:1'], encodeArgs: args,
+          sampleRate: profile.sampleRate, channels: outputChannels, rate: stretch ? rate : 1, phat: request.phat, verb: request.verb,
+          expectedInputFrames: !stretch || renderedFrames === undefined ? undefined : renderedFrames * profile.sampleRate / info.sampleRate,
+          outputFrames: !stretch || totalSeconds === undefined ? undefined : Math.round(totalSeconds * profile.sampleRate)
+        }, work)
+      } else await renderProToolsAudio(bin, args, work, totalSeconds)
       for (const [index, name] of names.entries()) {
         work.signal?.throwIfAborted()
         work.report?.({
@@ -603,10 +637,10 @@ async function prepareTransfer(
         if (endSample !== null && !request.preserveHandles) {
           const expected =
             ((endSample - startSample) * profile.sampleRate) /
-            varispeedSampleRate(rate, info.sampleRate)
+            effectiveRate + (request.verb ? tailFrames(request.verb, profile.sampleRate) : 0)
           if (
             Math.abs(output.frames - expected) >
-            (profile.sampleRate === varispeedSampleRate(rate, info.sampleRate) ? 0 : 1)
+            (preservePitch ? Math.max(1, Math.ceil(profile.sampleRate / effectiveRate)) : profile.sampleRate === effectiveRate ? 0 : 1)
           ) {
             throw new Error(
               'The rendered region was shorter or longer than requested. Check the source bounds.'
@@ -644,11 +678,11 @@ async function prepareTransfer(
     )
     let clipRegion: ProToolsTransfer['clipRegion']
     if (request.preserveHandles) {
-      const scale = profile.sampleRate / varispeedSampleRate(rate, info.sampleRate)
+      const scale = profile.sampleRate / effectiveRate
       const startFrame = Math.round(startSample * scale)
       const requestedEnd = endSample === null ? outputFrames! : Math.round(endSample * scale)
       const endFrame = Math.min(requestedEnd, outputFrames!)
-      const tolerance = profile.sampleRate === varispeedSampleRate(rate, info.sampleRate) ? 0 : 1
+      const tolerance = preservePitch ? Math.max(1, Math.ceil(profile.sampleRate / effectiveRate)) : profile.sampleRate === effectiveRate ? 0 : 1
       if (
         !Number.isSafeInteger(startFrame) ||
         !Number.isSafeInteger(requestedEnd) ||
@@ -687,7 +721,10 @@ async function prepareTransfer(
       transfer,
       {
         varispeed: rate,
+        ...(preservePitch ? { preservePitch: true } : {}),
         sumToMono: mono,
+        ...(request.verb ? { verb: request.verb } : {}),
+        ...(request.phat ? { phat: true } : {}),
         ...(clipGainDb === 0 ? {} : { clipGainDb }),
         ...(padLfe ? { padLfe: true } : {}),
         source: basename(sourcePath),

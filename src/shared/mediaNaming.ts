@@ -2,6 +2,10 @@ import { mediaDescription, type MediaMetadata } from './catalog'
 
 export const MAX_MEDIA_FILENAME_CHARACTERS = 150
 const MAX_FILENAME_BYTES = 255
+const ASCII_LETTERS: Record<string, string> = {
+  Æ: 'AE', æ: 'ae', Œ: 'OE', œ: 'oe', Ø: 'O', ø: 'o', Ł: 'L', ł: 'l',
+  ß: 'ss', ẞ: 'SS', Đ: 'D', đ: 'd', Ð: 'D', ð: 'd', Þ: 'Th', þ: 'th'
+}
 export interface MediaNameFields {
   description?: string
   category?: string
@@ -29,17 +33,23 @@ export function mediaNameFields(row: {
   }
 }
 
-function clean(value: unknown): string {
-  return typeof value === 'string'
-    ? value
-        .normalize('NFC')
-        // eslint-disable-next-line no-control-regex -- filenames cannot contain control characters or path separators
-        .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/^\.+/, '')
-        .replace(/[. ]+$/, '')
-    : ''
+function clean(value: unknown, asciiOnly: boolean): string {
+  if (typeof value !== 'string') return ''
+  let text = value.normalize(asciiOnly ? 'NFKD' : 'NFC')
+  if (asciiOnly) {
+    text = text.replace(/\p{M}/gu, '')
+      .replace(/[ÆæŒœØøŁłßẞĐđÐðÞþ]/g, character => ASCII_LETTERS[character])
+      .replace(/[^A-Za-z0-9 _-]+/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^[ _]+|[ _]+$/g, '')
+  }
+  return text
+    // eslint-disable-next-line no-control-regex -- filenames cannot contain control characters or path separators
+    .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .replace(/[. ]+$/, '')
 }
 
 function bytes(value: string): number {
@@ -64,11 +74,12 @@ export function mediaFilename(
   id: string,
   extension: 'wav' | 'ogg' = 'wav',
   effects = '',
-  channel = ''
+  channel = '',
+  asciiOnly = false
 ): string {
   if (
     !/^[a-f0-9]{12}$/i.test(id) ||
-    !/^(?:__vs[0-9.]+)?(?:__mono)?$/.test(effects) ||
+    !/^(?:__(?:vs|tce)[0-9.]+)?(?:__mono)?(?:__phat)?(?:__verb-(?:small|med|long))?$/.test(effects) ||
     !/^(?:\.[LR]|_CH\d{2})?$/.test(channel)
   )
     throw new Error('Invalid media filename suffix')
@@ -81,15 +92,15 @@ export function mediaFilename(
     throw new Error('Media filename suffix exceeds its budget')
   }
   const values = {
-    description: clean(fields.description),
-    category: clean(fields.category),
-    library: clean(fields.library),
-    source: clean(fields.source)
+    description: clean(fields.description, asciiOnly),
+    category: clean(fields.category, asciiOnly),
+    library: clean(fields.library, asciiOnly),
+    source: clean(fields.source, asciiOnly)
   }
   if (!Object.values(values).some(Boolean)) {
     return (
       prefix(
-        clean(fields.fallback) || 'audio',
+        clean(fields.fallback, asciiOnly) || 'audio',
         MAX_MEDIA_FILENAME_CHARACTERS - suffix.length,
         MAX_FILENAME_BYTES - bytes(suffix)
       ) + suffix

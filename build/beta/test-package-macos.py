@@ -84,7 +84,7 @@ class ApplicationIdentityTests(unittest.TestCase):
         (repo / "package.json").write_text(json.dumps(package))
         compiled = self.root / "compiled"
         compiled.mkdir()
-        for name in ("main/index.js", "main/catalogQuery.js", "main/similarityWorker.js", "preload/index.js", "renderer/index.html"):
+        for name in PACKAGER["REQUIRED_COMPILED"]:
             asset = compiled / name
             asset.parent.mkdir(parents=True, exist_ok=True)
             asset.write_text("// fixture")

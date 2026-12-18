@@ -6,6 +6,11 @@ import {
   type PreviewAudioInfo
 } from '../../shared/previewAudio'
 import { connectPreviewOutput } from './monoPreview'
+import { createTimeStretchNode } from './timeStretchStream'
+import type { SignalsmithStretchNode } from 'signalsmith-stretch-js/worklet'
+import { VerbPreview } from './verbPreview'
+import type { Verb } from '../../shared/verb'
+import phatUrl from './phat.worklet?worker&url'
 import earProtectionWorkletUrl from './earProtection.worklet?worker&url'
 import {
   fetchPreviewInfo,
@@ -28,7 +33,7 @@ function firstSoundFrame(buffer: AudioBuffer): number | undefined {
   return first < buffer.length ? first : undefined
 }
 
-// AudioBufferSource supports the complete 0.01–2 range, including rates rejected
+// AudioBufferSource supports the complete 0.01–3 range, including rates rejected
 // by HTMLMediaElement. One decoded sound is retained; waveform peaks stay cached.
 // Only bounded windows of that sound are decoded, scheduled ahead on the audio clock.
 interface Segment {
@@ -48,7 +53,24 @@ interface WindowSpec {
 }
 
 export class PreviewPlayer {
+  private preserve = false
+  private stretch?: SignalsmithStretchNode
+  private stretchReady?: Promise<SignalsmithStretchNode>
+  private stretchChannels = 0
+  private stretchRoute?: () => void
+  private stretchQueue: { from: number; to: number; begin: number; end: number }[] = []
+  private stretchEnd = 0
+  private stretchBase = 0
+  private stretchDropped = 0
+  private stretchFilling?: Promise<void>
   private context?: AudioContext
+  private readonly verbReturn = new VerbPreview()
+  private verbInput?: GainNode
+  private verb?: Verb
+  private phatEnabled = false
+  private phatInput?: GainNode
+  private phatNode?: AudioWorkletNode
+  private phatModule?: Promise<void>
   private gain?: GainNode
   private outputGate?: GainNode
   private protectionNode?: AudioWorkletNode
@@ -114,9 +136,31 @@ export class PreviewPlayer {
     const now = this.context?.currentTime ?? 0
     const current = this.currentSegment()
     this.offset = position
-    this.startedAt = Math.max(now, current?.when ?? now)
+    this.startedAt = Math.max(now, this.preserve ? this.startedAt : (current?.when ?? now))
     this.rate = rate
     this.epoch++
+    if (this.preserve) {
+      if (!this.paused && this.stretch) {
+        this.stretchBase = this.stretchPosition()
+        this.stretchClockAt = Math.max(now, this.stretchClockAt)
+        this.stretchClockRate = this.clockRate
+        const generation = this.generation
+        void this.stretch
+          .schedule({
+            active: true,
+            input: this.stretchBase,
+            output: this.stretchClockAt,
+            outputTime: this.stretchClockAt,
+            rate: this.clockRate,
+            semitones: 0
+          })
+          .catch((error) => {
+            if (generation === this.generation) this.stretchFailure(error)
+          })
+        this.refill()
+      }
+      return
+    }
     for (const segment of [...this.segments]) {
       if (segment !== current) this.removeSegment(segment, true)
     }
@@ -156,17 +200,292 @@ export class PreviewPlayer {
     if (this.gain) this.gain.gain.setTargetAtTime(value, this.context!.currentTime, 0.005)
   }
 
+  private async ensureVerb(): Promise<void> {
+    if (this.info && this.verbInput && this.gain)
+      await this.verbReturn.set(this.verbInput, this.gain, this.sumToMono ? 1 : this.info.channels, this.verb)
+  }
+
+  setVerb(preset?: Verb): void {
+    this.verb = preset
+    if (!preset || (this.paused && !this.pendingPlay)) { this.verbReturn.clear(); return }
+    void this.ensureVerb().catch(error => {
+      if (!this.disposed && !this.paused) { this.pause(); this.events.error(error) }
+    })
+  }
+
+  setPhat(enabled: boolean): void {
+    this.phatEnabled = enabled
+    if (this.phatNode) this.phatNode.port.postMessage(enabled)
+    else if (enabled && this.context && (!this.paused || this.pendingPlay)) {
+      void this.ensurePhat().catch(error => {
+        if (!this.disposed && this.phatEnabled && !this.paused) {
+          this.pause()
+          this.events.error(error)
+        }
+      })
+    }
+  }
+
+  private async ensurePhat(): Promise<void> {
+    const context = this.context
+    if (!context || !this.phatEnabled || this.phatNode) return
+    this.phatModule ??= context.audioWorklet.addModule(phatUrl).catch(error => {
+      this.phatModule = undefined
+      throw error
+    })
+    await this.phatModule
+    if (this.disposed || !this.phatEnabled || this.phatNode) return
+    // One input and one output follow the source channel count, before speaker downmix.
+    const node = new AudioWorkletNode(context, 'slip-phat', {
+      channelCountMode: 'max', channelInterpretation: 'discrete',
+      processorOptions: { enabled: this.paused }
+    })
+    node.onprocessorerror = () => {
+      if (this.disposed || node !== this.phatNode) return
+      this.pause()
+      this.phatInput!.disconnect()
+      node.disconnect()
+      node.port.close()
+      this.phatNode = undefined
+      this.phatInput!.connect(this.verbInput!)
+      this.events.error(new Error('PHAT failed. Restart playback or disable PHAT.'))
+    }
+    this.phatNode = node
+    this.phatInput!.disconnect()
+    this.phatInput!.connect(node)
+    node.connect(this.verbInput!)
+    if (!this.paused) node.port.postMessage(true)
+  }
+
   setSumToMono(enabled: boolean): void {
     if (enabled === this.sumToMono) return
     this.sumToMono = enabled
+    if (this.verb) this.setVerb(this.verb)
+    if (this.stretchRoute && this.stretch) {
+      this.stretchRoute()
+      this.stretchRoute = connectPreviewOutput(
+        this.stretch,
+        this.phatInput!,
+        enabled,
+        this.stretchChannels
+      )
+    }
     for (const segment of this.segments) {
       segment.disconnect()
-      segment.disconnect = connectPreviewOutput(segment.node, this.gain!, enabled)
+      segment.disconnect = connectPreviewOutput(segment.node, this.phatInput!, enabled)
     }
     if (this.context && this.info && (this.protectionEnabled || this.protectionNode)) {
       this.muteProtectionOutput()
-      void this.ensureProtection().catch(() => { /* Failure already stops and reports playback. */ })
+      void this.ensureProtection().catch(() => {
+        /* Failure already stops and reports playback. */
+      })
     }
+  }
+
+  setPreservePitch(enabled: boolean): void {
+    if (enabled === this.preserve) return
+    const position = this.currentTime
+    this.preserve = enabled
+    if (this.pendingPlay || !this.paused) this.restart(position, false)
+  }
+
+  private stretchClockAt = 0
+  private stretchClockRate = 1
+  private stretchPosition(): number {
+    return (
+      this.stretchBase +
+      Math.max(0, this.context!.currentTime - this.stretchClockAt) * this.stretchClockRate
+    )
+  }
+  private stretchFailure(error: unknown): void {
+    if (!this.pendingPlay || !this.preserve) return
+    this.pause()
+    this.events.error(error)
+  }
+  private async ensureStretch(): Promise<SignalsmithStretchNode> {
+    const channels = this.info!.channels
+    if (this.stretch && this.stretchChannels === channels) return this.stretch
+    if (this.stretchReady && this.stretchChannels === channels) return this.stretchReady
+    this.stretchRoute?.()
+    this.stretchRoute = undefined
+    if (this.stretch) {
+      this.stretch.disconnect()
+      this.stretch.port.close()
+      this.stretch = undefined
+    }
+    this.stretchChannels = channels
+    const pending = createTimeStretchNode(this.getContext(), channels).then(async (node) => {
+      if (this.disposed || this.stretchReady !== pending) {
+        node.disconnect()
+        node.port.close()
+        throw new DOMException('Selection changed', 'AbortError')
+      }
+      this.stretch = node
+      node.onprocessorerror = (event) => {
+        if (this.stretch === node)
+          this.stretchFailure(
+            new Error(
+              `Time Compress/Expand audio processing failed.${(event as ErrorEvent).message ? ' ' + (event as ErrorEvent).message : ''}`
+            )
+          )
+      }
+      await node.configure({ blockMs: 120, intervalMs: 30, splitComputation: true })
+      await node.setUpdateInterval(0.025, () => this.stretchTick())
+      return node
+    })
+    this.stretchReady = pending
+    try {
+      return await pending
+    } finally {
+      if (this.stretchReady === pending) this.stretchReady = undefined
+    }
+  }
+  private stopStretch(): void {
+    if (this.stretch) {
+      void this.stretch.stop().catch(() => {})
+      void this.stretch.dropBuffers().catch(() => {})
+    }
+    this.stretchRoute?.()
+    this.stretchRoute = undefined
+    this.stretchQueue = []
+    this.stretchEnd = 0
+  }
+  private async appendStretch(
+    window: PreviewWindow,
+    spec: WindowSpec,
+    from: number,
+    generation: number
+  ): Promise<boolean> {
+    const to = Math.min(
+      spec.coreEnd,
+      window.end,
+      this.effectiveRange()?.end ?? Infinity,
+      this.actualDuration ?? Infinity
+    )
+    if (!window.buffer || to <= from) return false
+    const start = Math.max(0, Math.round((from - window.start) * window.buffer.sampleRate))
+    const count = Math.min(
+      window.buffer.length - start,
+      Math.round((to - from) * window.buffer.sampleRate)
+    )
+    if (count <= 0) return false
+    const samples = Array.from({ length: window.buffer.numberOfChannels }, (_, channel) =>
+      window.buffer!.getChannelData(channel).slice(start, start + count)
+    )
+    const begin = this.stretchEnd
+    const end = await this.stretch!.addBuffers(
+      samples,
+      samples.map((channel) => channel.buffer)
+    )
+    if (generation !== this.generation || !this.pendingPlay) return false
+    if (
+      !Number.isFinite(end) ||
+      Math.abs(end - begin - count / window.buffer.sampleRate) > 1 / window.buffer.sampleRate
+    )
+      throw new Error('Time Compress/Expand buffer position changed.')
+    this.stretchEnd = end
+    this.stretchQueue.push({ from, to: from + count / window.buffer.sampleRate, begin, end })
+    return true
+  }
+  private async startStretch(
+    window: PreviewWindow,
+    spec: WindowSpec,
+    position: number,
+    generation: number
+  ): Promise<void> {
+    await this.stretchFilling?.catch(() => {})
+    const node = await this.ensureStretch()
+    if (generation !== this.generation || !this.pendingPlay) return
+    await node.stop()
+    await node.dropBuffers()
+    await node.configure({ blockMs: 120, intervalMs: 30, splitComputation: true })
+    if (generation !== this.generation || !this.pendingPlay) return
+    this.stretchQueue = []
+    this.stretchEnd = 0
+    this.stretchBase = 0
+    this.stretchDropped = 0
+    this.stretchRoute?.()
+    this.stretchRoute = connectPreviewOutput(node, this.phatInput!, this.sumToMono, this.stretchChannels)
+    if (!(await this.appendStretch(window, spec, position, generation))) {
+      this.finish()
+      return
+    }
+    const latency = await node.latency()
+    if (generation !== this.generation || !this.pendingPlay) return
+    this.startedAt = this.context!.currentTime + Math.max(0.02, latency)
+    this.stretchClockAt = this.startedAt
+    this.stretchClockRate = this.clockRate
+    await node.schedule({
+      active: true,
+      input: 0,
+      output: this.startedAt,
+      outputTime: this.startedAt,
+      rate: this.clockRate,
+      semitones: 0,
+      loopStart: 0,
+      loopEnd: 0
+    })
+    if (generation !== this.generation || !this.pendingPlay) return
+    this.paused = false
+  }
+  private stretchTick(): void {
+    if (!this.preserve || this.paused || !this.pendingPlay || !this.stretch) return
+    const at = this.stretchPosition()
+    while (this.stretchQueue.length > 1 && this.stretchQueue[0].end <= at) this.stretchQueue.shift()
+    const last = this.stretchQueue.at(-1),
+      loop = this.effectiveRange()
+    const ended =
+      last &&
+      ((!this.repeating && loop && last.to >= loop.end - 1e-8) ||
+        (!loop && this.actualDuration !== undefined && last.to >= this.actualDuration - 1e-8))
+    if (last && ended && at >= last.end) {
+      this.finish()
+      return
+    }
+    // A slow disk must never make the source clock skip audio that has not arrived.
+    if (last && at >= last.end) {
+      this.restart(this.repeating && loop && last.to >= loop.end ? loop.start : last.to, false)
+      return
+    }
+    if (at - this.stretchDropped > 1) {
+      this.stretchDropped = at
+      void this.stretch
+        .dropBuffers(Math.max(0, at - 0.5))
+        .catch((error) => this.stretchFailure(error))
+    }
+    this.refillStretch()
+  }
+  private refillStretch(): void {
+    if (this.stretchFilling || !this.preserve || this.paused || !this.pendingPlay) return
+    const generation = this.generation
+    const filling = (async () => {
+      while (
+        this.pendingPlay &&
+        !this.paused &&
+        generation === this.generation &&
+        this.stretchQueue.length < 3
+      ) {
+        const last = this.stretchQueue.at(-1),
+          loop = this.effectiveRange()
+        if (!last) return
+        const atEnd = !!loop && last.to >= loop.end - 1e-8
+        if (atEnd && !this.repeating) return
+        const next = atEnd ? loop!.start : last.to
+        if (!loop && this.actualDuration !== undefined && next >= this.actualDuration - 1e-8) return
+        const spec = this.spec(next),
+          window = await this.window(spec, false)
+        if (generation !== this.generation || !this.pendingPlay || this.paused) return
+        if (!(await this.appendStretch(window, spec, next, generation))) return
+      }
+    })()
+    this.stretchFilling = filling
+    void filling
+      .catch((error) => {
+        if (generation === this.generation) this.stretchFailure(error)
+      })
+      .finally(() => {
+        if (this.stretchFilling === filling) this.stretchFilling = undefined
+      })
   }
 
   async setEarProtection(enabled: boolean): Promise<void> {
@@ -175,13 +494,15 @@ export class PreviewPlayer {
     if (!this.protectionEnabled) {
       if (this.context) {
         this.protectionNode?.parameters.get('enabled')?.setValueAtTime(0, this.context.currentTime)
-        this.outputGate?.gain.setTargetAtTime(1, this.context.currentTime, .005)
+        this.outputGate?.gain.setTargetAtTime(1, this.context.currentTime, 0.005)
       }
       return
     }
     if (this.context && this.info) {
       if (!this.protectionNode) this.muteProtectionOutput()
-      await this.ensureProtection().catch(() => { /* Failure already stops and reports playback. */ })
+      await this.ensureProtection().catch(() => {
+        /* Failure already stops and reports playback. */
+      })
     }
   }
 
@@ -190,15 +511,23 @@ export class PreviewPlayer {
     this.protectionFailed = true
     this.muteProtectionOutput()
     this.pause()
-    this.events.error(new Error('Ear Protection is unavailable. Playback stopped; turn it off to listen without it.', { cause: error }))
+    this.events.error(
+      new Error(
+        'Ear Protection is unavailable. Playback stopped; turn it off to listen without it.',
+        { cause: error }
+      )
+    )
   }
 
   private retireProtectionNode(): void {
     const node = this.protectionNode
     if (!node) return
     node.onprocessorerror = null
-    node.port.postMessage({ type: 'dispose' }); node.disconnect(); node.port.close()
-    this.protectionNode = undefined; this.protectionChannels = 0
+    node.port.postMessage({ type: 'dispose' })
+    node.disconnect()
+    node.port.close()
+    this.protectionNode = undefined
+    this.protectionChannels = 0
   }
 
   private muteProtectionOutput(): void {
@@ -212,8 +541,13 @@ export class PreviewPlayer {
     const context = this.context
     if (!context || !this.info || (!this.protectionEnabled && !this.protectionNode)) return
     try {
-      if (!this.protectionModule) this.protectionModule = context.audioWorklet.addModule(earProtectionWorkletUrl)
-        .catch(error => { this.protectionModule = undefined; throw error })
+      if (!this.protectionModule)
+        this.protectionModule = context.audioWorklet
+          .addModule(earProtectionWorkletUrl)
+          .catch((error) => {
+            this.protectionModule = undefined
+            throw error
+          })
       await this.protectionModule
       if (this.disposed || context !== this.context || !this.info) return
       const channels = context.destination.channelCount
@@ -222,29 +556,42 @@ export class PreviewPlayer {
       this.outputGate!.channelCount = channels
       if (!this.protectionNode || channels !== this.protectionChannels) {
         const node = new AudioWorkletNode(context, 'slip-sound-ear-protection', {
-          numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [channels],
-          channelCount: channels, channelCountMode: 'explicit', channelInterpretation: 'discrete',
-          processorOptions: { channels }, parameterData: { enabled: this.protectionEnabled ? 1 : 0 }
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [channels],
+          channelCount: channels,
+          channelCountMode: 'explicit',
+          channelInterpretation: 'discrete',
+          processorOptions: { channels },
+          parameterData: { enabled: this.protectionEnabled ? 1 : 0 }
         })
-        node.onprocessorerror = event => {
+        node.onprocessorerror = (event) => {
           if (this.protectionNode !== node || this.disposed) return
           this.muteProtectionOutput()
-          this.outputGate!.disconnect(); this.retireProtectionNode()
+          this.outputGate!.disconnect()
+          this.retireProtectionNode()
           this.outputGate!.connect(context.destination)
           if (this.protectionEnabled) this.failProtection(event)
-          else this.outputGate!.gain.setTargetAtTime(1, context.currentTime, .005)
+          else this.outputGate!.gain.setTargetAtTime(1, context.currentTime, 0.005)
         }
         this.muteProtectionOutput()
         this.outputGate!.disconnect()
         this.retireProtectionNode()
-        this.outputGate!.connect(node); node.connect(context.destination)
-        this.protectionNode = node; this.protectionChannels = channels
+        this.outputGate!.connect(node)
+        node.connect(context.destination)
+        this.protectionNode = node
+        this.protectionChannels = channels
       }
-      this.protectionNode.parameters.get('enabled')!.setValueAtTime(this.protectionEnabled ? 1 : 0, context.currentTime)
-      this.outputGate!.gain.setTargetAtTime(1, context.currentTime, .005)
+      this.protectionNode.parameters
+        .get('enabled')!
+        .setValueAtTime(this.protectionEnabled ? 1 : 0, context.currentTime)
+      this.outputGate!.gain.setTargetAtTime(1, context.currentTime, 0.005)
     } catch (error) {
       if (this.disposed) return
-      if (!this.protectionEnabled) { this.outputGate!.gain.setTargetAtTime(1, context.currentTime, .005); return }
+      if (!this.protectionEnabled) {
+        this.outputGate!.gain.setTargetAtTime(1, context.currentTime, 0.005)
+        return
+      }
       this.failProtection(error)
       throw error
     }
@@ -302,6 +649,10 @@ export class PreviewPlayer {
       this.outputGate.channelCountMode = 'explicit'
       this.outputGate.channelInterpretation = 'speakers'
       this.outputGate.gain.value = this.protectionEnabled ? 0 : 1
+      this.phatInput = this.context.createGain()
+      this.verbInput = this.context.createGain()
+      this.phatInput.connect(this.verbInput)
+      this.verbInput.connect(this.gain)
       this.gain.connect(this.outputGate)
       this.outputGate.connect(this.context.destination)
     }
@@ -438,6 +789,10 @@ export class PreviewPlayer {
         if (!this.pendingPlay || generation !== this.generation) return
         await this.metadata()
         if (!this.pendingPlay || generation !== this.generation) return
+        if (this.phatEnabled) await this.ensurePhat()
+        if (!this.pendingPlay || generation !== this.generation) return
+        if (this.verb) await this.ensureVerb()
+        if (!this.pendingPlay || generation !== this.generation) return
         await this.ensureProtection()
         if (!this.pendingPlay || generation !== this.generation) return
         const loop = this.effectiveRange()
@@ -509,9 +864,14 @@ export class PreviewPlayer {
         this.offset = position
         this.skipLeading = false
         this.ended = false
-        this.startedAt = context.currentTime + 0.02
-        this.paused = false
-        this.append(window, spec, this.offset, this.startedAt)
+        if (this.preserve) {
+          await this.startStretch(window, spec, this.offset, generation)
+          if (!this.pendingPlay || generation !== this.generation || this.paused) return
+        } else {
+          this.startedAt = context.currentTime + 0.02
+          this.paused = false
+          this.append(window, spec, this.offset, this.startedAt)
+        }
         this.events.buffering?.(false)
         this.events.play()
         this.refill()
@@ -555,7 +915,7 @@ export class PreviewPlayer {
     }
     const segment: Segment = {
       node,
-      disconnect: connectPreviewOutput(node, this.gain!, this.sumToMono),
+      disconnect: connectPreviewOutput(node, this.phatInput!, this.sumToMono),
       from,
       to,
       when,
@@ -587,6 +947,10 @@ export class PreviewPlayer {
   }
 
   private refill(): void {
+    if (this.preserve) {
+      this.refillStretch()
+      return
+    }
     const epoch = this.epoch
     const generation = this.generation
     void (async () => {
@@ -643,7 +1007,10 @@ export class PreviewPlayer {
   private restart(position: number, abortRequests = true): void {
     this.generation++
     this.epoch++
+    this.stopStretch()
     for (const segment of [...this.segments]) this.removeSegment(segment, true)
+    this.verbReturn.clear()
+    this.phatNode?.port.postMessage('reset')
     this.flushProtection()
     if (abortRequests) this.abortRequests()
     this.paused = true
@@ -665,6 +1032,7 @@ export class PreviewPlayer {
 
   private finish(): void {
     const position = this.currentTime
+    this.stopStretch()
     this.pendingPlay = false
     this.paused = true
     this.ended = true
@@ -678,7 +1046,10 @@ export class PreviewPlayer {
     this.pendingPlay = false
     this.generation++
     this.epoch++
+    this.stopStretch()
     for (const segment of [...this.segments]) this.removeSegment(segment, true)
+    this.verbReturn.clear()
+    this.phatNode?.port.postMessage('reset')
     this.flushProtection()
     this.abortRequests()
     this.offset = position
@@ -690,10 +1061,19 @@ export class PreviewPlayer {
   dispose(): void {
     this.pause()
     this.disposed = true
+    if (this.stretch) {
+      this.stretch.disconnect()
+      this.stretch.port.close()
+      this.stretch = undefined
+    }
     this.version++
     this.windows.clear()
     this.info = undefined
     this.url = undefined
+    this.verbInput?.disconnect()
+    this.phatInput?.disconnect()
+    this.phatNode?.disconnect()
+    this.phatNode?.port.close()
     this.gain?.disconnect()
     this.outputGate?.disconnect()
     this.retireProtectionNode()

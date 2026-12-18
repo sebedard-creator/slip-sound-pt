@@ -7,11 +7,13 @@ import { formatTime, readCanvasTheme, waveformDisplayScale } from '../waveformDr
 import { MAX_WAVEFORM_CHANNELS, type WaveformPeaks } from '../../../shared/waveform'
 import { PreviewPlayer } from '../previewPlayer'
 import { MIN_VARISPEED, MAX_VARISPEED, validateVarispeed, varispeedLabel } from '../../../shared/varispeed'
-import { formatRegionClipboard } from '../../../shared/regionTime'
+import { formatRegionClipboard, formatRegionTime } from '../../../shared/regionTime'
 import { clipGainLabel } from '../../../shared/clipGain'
 import { decodeSpectrogram } from '../../../shared/spectral'
 import { spectralLayer, type SpectralLayer } from '../spectralDraw'
-import { ClipboardCopy, Gauge } from 'lucide-solid'
+import { ClipboardCopy, Gauge, Fingerprint, UnfoldHorizontal } from 'lucide-solid'
+import { ContextMenu, type MenuItem } from './ui/ContextMenu'
+import type { TransferRegion } from '../../../shared/proTools'
 import { EarProtectionIcon } from './AudioControlIcons'
 import { PlayIcon, PauseIcon, Volume2Icon, VolumeXIcon, XIcon, RefreshCwIcon } from './icons'
 
@@ -24,6 +26,7 @@ export interface WaveformApi {
   prepareAndSpot?: () => void
   clearRegion?: () => void
   addSyncPoint?: () => void
+  getSelection?: () => { path: string; region: TransferRegion } | null
 }
 
 const DRAG_THRESHOLD_PX = 4
@@ -51,6 +54,10 @@ export default function WaveformPreview(props: {
   earProtection: boolean
   onToggleEarProtection: () => void
   varispeed: number
+  preservePitch: boolean
+  onTogglePreservePitch: () => void
+  verb?: import('../../../shared/verb').Verb
+  phat: boolean
   sumToMono: boolean
   onVarispeedChange: (rate: number) => void
   resizeSpace: HTMLElement | undefined
@@ -63,6 +70,8 @@ export default function WaveformPreview(props: {
   directSpotBusy?: boolean
   clipGainDb?: number
   spectral?: boolean
+  onFindSimilarRegion?: (row: SoundRow, region: TransferRegion) => void
+  findSimilarBusy?: boolean
 }) {
   let canvas: HTMLCanvasElement | undefined
   let canvasWrap: HTMLDivElement | undefined
@@ -77,9 +86,7 @@ export default function WaveformPreview(props: {
   let dock: HTMLDivElement | undefined
 
   const [waveform, setWaveform] = createSignal<WaveformPeaks | null>(null)
-  const [waveformDetail, setWaveformDetail] = createSignal<WaveformPeaks | null>(null)
   const [spectralOverview, setSpectralOverview] = createSignal<SpectralLayer>()
-  const [spectralDetail, setSpectralDetail] = createSignal<SpectralLayer>()
   const [spectralLoading, setSpectralLoading] = createSignal(false)
   const [spectralError, setSpectralError] = createSignal('')
   const [spectralRevision, setSpectralRevision] = createSignal(0)
@@ -222,26 +229,12 @@ export default function WaveformPreview(props: {
   const [volume, setVolume] = createSignal(1)
   const [muted, setMuted] = createSignal(false)
 
-  const [zoom, setZoom] = createSignal(1)
-  const [viewStart, setViewStart] = createSignal(0)
   const totalDuration = () => duration() || props.row?.duration || 0
-  const viewLength = () => totalDuration() / zoom()
-  const maxViewStart = () => Math.max(0, totalDuration() - viewLength())
-  const visibleStart = () => Math.min(viewStart(), maxViewStart())
-
-  function changeZoom(next: number): void {
-    const start = visibleStart()
-    const length = viewLength()
-    const playhead = progress()
-    const anchor = playhead >= start && playhead <= start + length ? playhead : start + length / 2
-    const relative = length > 0 ? (anchor - start) / length : 0
-    setZoom(Math.min(16, Math.max(1, next)))
-    setViewStart(Math.max(0, Math.min(maxViewStart(), anchor - relative * viewLength())))
-  }
 
   // Selected playback region, in seconds. Null = whole file.
   const [selStart, setSelStart] = createSignal<number | null>(null)
   const [selEnd, setSelEnd] = createSignal<number | null>(null)
+  const [waveformMenu, setWaveformMenu] = createSignal<{ x: number; y: number; row: SoundRow; region: TransferRegion | null } | null>(null)
   let dragStartX = 0
   let dragStartTime = 0
   let dragSourcePath = ''
@@ -253,8 +246,6 @@ export default function WaveformPreview(props: {
   const bumpRegion = (): number => setRegionVersion((v) => v + 1)
 
   let currentToken = 0
-  let detailToken = 0
-  let detailPendingPath = ''
   let loadedWaveformPath = ''
   let rafId: number | undefined
   let playheadTimer: ReturnType<typeof setTimeout> | undefined
@@ -319,24 +310,14 @@ export default function WaveformPreview(props: {
     ctx.scale(dpr, dpr)
     ctx.clearRect(0, 0, width, height)
 
-    const data = (zoom() > 1 && waveformDetail()) || waveform()
+    const data = waveform()
     const scale = displayScale() * displayGain()
     const colors = readCanvasTheme()
     const dur = totalDuration()
-    const left = visibleStart()
-    const length = viewLength()
-    const xAt = (time: number) => (length > 0 ? ((time - left) / length) * width : 0)
+    const xAt = (time: number) => (dur > 0 ? (time / dur) * width : 0)
     const laneHeight = height / channelCount()
-    const detail = spectralDetail()
-    const layer = props.spectral ? (detail && detail.data.start <= left + 1e-8 &&
-      detail.data.seconds !== null && detail.data.start + detail.data.seconds >= left + length - 1e-8
-      ? detail : spectralOverview()) : undefined
-    if (layer && length > 0 && dur > 0) {
-      const span = layer.data.seconds ?? dur
-      const from = Math.max(left, layer.data.start), to = Math.min(left + length, layer.data.start + span)
-      if (to > from) ctx.drawImage(layer.canvas, (from - layer.data.start) / span * layer.data.width,
-        0, (to - from) / span * layer.data.width, layer.data.height, xAt(from), 0, (to - from) / length * width, height)
-    }
+    const layer = props.spectral ? spectralOverview() : undefined
+    if (layer && dur > 0) ctx.drawImage(layer.canvas, 0, 0, width, height)
 
     // Baseline axis line
     ctx.strokeStyle = colors.border
@@ -376,13 +357,12 @@ export default function WaveformPreview(props: {
       const mid = (channel + 0.5) * laneHeight
       if (p?.length && dur > 0) {
         const binDuration = dur / p.length
-        const barWidth = (binDuration / length) * width
-        const first = Math.floor(left / binDuration)
-        const last = Math.min(p.length, Math.ceil((left + length) / binDuration))
+        const barWidth = width / p.length
+        const last = p.length
         const stride = Math.max(1, Math.ceil(1 / barWidth))
         ctx.fillStyle = layer ? '#ffffff' : accentColor
         ctx.globalAlpha = layer ? 0.85 : 1
-        for (let i = first; i < last; i += stride) {
+        for (let i = 0; i < last; i += stride) {
           const endBin = Math.min(last, i + stride)
           let peak = p[i]
           for (let bin = i + 1; bin < endBin; bin++) peak = Math.max(peak, p[bin])
@@ -429,7 +409,7 @@ export default function WaveformPreview(props: {
     }
 
     // Draw active playhead needle
-    if (dur > 0 && playhead >= left && playhead <= left + length) {
+    if (dur > 0 && playhead >= 0 && playhead <= dur) {
       const playheadX = Math.round(xAt(playhead))
       ctx.strokeStyle = '#ffffff'
       ctx.lineWidth = 2
@@ -448,7 +428,7 @@ export default function WaveformPreview(props: {
     const point = props.row?.syncPoint
     const syncTime = point ? point.sample / point.sampleRate : undefined
     if (syncTime !== undefined && loadedWaveformPath === props.row?.path &&
-        syncTime >= left && syncTime <= left + length) {
+        syncTime >= 0 && syncTime <= dur) {
       const x = Math.max(1, Math.min(width - 1, Math.round(xAt(syncTime))))
       ctx.strokeStyle = '#77bf8b'
       ctx.lineWidth = 1.5
@@ -481,31 +461,26 @@ export default function WaveformPreview(props: {
     const path = spectralSource(), enabled = props.spectral
     spectralRevision()
     if (path !== spectralPath) {
-      spectralPath = path; setSpectralOverview(undefined); setSpectralDetail(undefined)
+      spectralPath = path; setSpectralOverview(undefined)
     }
     setSpectralError('')
     if (!enabled || !path || !waveform() || loadedWaveformPath !== path) {
       setSpectralLoading(false)
       return
     }
-    const start = zoom() > 1 ? visibleStart() : 0, seconds = zoom() > 1 ? viewLength() : null
-    if (seconds !== null && (!waveformDetail() || seconds <= 0)) { setSpectralLoading(false); return }
-    const cached = untrack(() => seconds === null ? spectralOverview() : spectralDetail())
-    if (cached && cached.data.start === start && cached.data.seconds === seconds) { setSpectralLoading(false); return }
+    const cached = untrack(spectralOverview)
+    if (cached) { setSpectralLoading(false); return }
     const controller = new AbortController()
     const timer = setTimeout(() => {
       setSpectralLoading(true)
       const url = new URL(window.api.audioUrl(path))
       url.searchParams.set('preview', 'spectral')
-      if (seconds !== null) { url.searchParams.set('start', String(start)); url.searchParams.set('seconds', String(seconds)) }
       void fetch(url, { signal: controller.signal }).then(async response => {
         if (!response.ok) throw new Error(await response.text())
         const data = decodeSpectrogram(new Uint8Array(await response.arrayBuffer()))
         if (controller.signal.aborted) return
-        if (data.start !== start || data.seconds !== seconds) throw new Error('Spectral response bounds changed')
-        const image = spectralLayer(data)
-        if (seconds === null) setSpectralOverview(image)
-        else setSpectralDetail(image)
+        if (data.start !== 0 || data.seconds !== null) throw new Error('Spectral response bounds changed')
+        setSpectralOverview(spectralLayer(data))
       }).catch(error => {
         if (!controller.signal.aborted) setSpectralError(error instanceof Error ? error.message : 'Spectral analysis unavailable')
       }).finally(() => { if (!controller.signal.aborted) setSpectralLoading(false) })
@@ -516,13 +491,9 @@ export default function WaveformPreview(props: {
   createEffect(() => {
     const row = props.row
     if (row?.path !== lastLoadedPath) {
+      setWaveformMenu(null)
       currentToken++
-      detailToken++
-      detailPendingPath = ''
       loadedWaveformPath = ''
-      setWaveformDetail(null)
-      setZoom(1)
-      setViewStart(0)
     }
     if (!row) {
       lastLoadedPath = ''
@@ -569,38 +540,6 @@ export default function WaveformPreview(props: {
     }, 50)
   })
 
-  createEffect(() => {
-    const row = props.row
-    if (
-      zoom() <= 1 ||
-      !row ||
-      !waveform() ||
-      loadedWaveformPath !== row.path ||
-      waveformDetail() ||
-      detailPendingPath === row.path
-    )
-      return
-    const token = ++detailToken
-    detailPendingPath = row.path
-    // Keep the compact overview visible while only this selected sound gains zoom detail.
-    void window.api
-      .getWaveformPeaks(row.path, 'detail')
-      .then((data) => {
-        if (token === detailToken) setWaveformDetail(data)
-      })
-      .catch((error) => {
-        if (token !== detailToken || String(error).includes('cancelled')) return
-        showToast({
-          type: 'error',
-          title: 'Could not load waveform detail',
-          message: String(error)
-        })
-      })
-      .finally(() => {
-        if (token === detailToken) detailPendingPath = ''
-      })
-  })
-
   function regionBounds(): { start: number; end: number } | null {
     const s = selStart()
     const e = selEnd()
@@ -609,6 +548,21 @@ export default function WaveformPreview(props: {
     const end = Math.max(s, e)
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < MIN_REGION_SEC) return null
     return { start, end }
+  }
+
+  function openWaveformMenu(event: MouseEvent): void {
+    if (!props.row || !props.onFindSimilarRegion) return
+    event.preventDefault(); event.stopPropagation()
+    setWaveformMenu({ x: event.clientX, y: event.clientY, row: props.row, region: regionBounds() })
+  }
+
+  function waveformMenuItems(): MenuItem[] {
+    const selection = waveformMenu()
+    const disabled = !selection?.region || selection.row.path !== props.row?.path || props.findSimilarBusy === true
+    return [{ id: 'waveform-find-similar-region', label: 'Find Similar from Selection…', icon: Fingerprint,
+      disabled, title: selection?.region ? 'Find similar sounds using only the selected source audio; playback effects are excluded.'
+        : 'Drag across the waveform to select the source audio to analyze.',
+      onClick: () => { if (!disabled && selection?.region) props.onFindSimilarRegion?.(selection.row, selection.region) } }]
   }
 
   function clearRegion(): void {
@@ -696,7 +650,7 @@ export default function WaveformPreview(props: {
     const rect = canvas.getBoundingClientRect()
     if (rect.width <= 0) return 0
     const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width))
-    return visibleStart() + frac * viewLength()
+    return frac * totalDuration()
   }
 
   function onPointerDown(e: MouseEvent): void {
@@ -769,6 +723,9 @@ export default function WaveformPreview(props: {
   createEffect(() => {
     player.playbackRate = props.varispeed
   })
+  createEffect(() => player.setVerb(props.verb))
+  createEffect(() => player.setPhat(props.phat))
+  createEffect(() => player.setPreservePitch(props.preservePitch))
 
   createEffect(() => {
     player.setSumToMono(props.sumToMono)
@@ -868,8 +825,12 @@ export default function WaveformPreview(props: {
       clearRegion,
       play: startPlayback,
       hasRegion: () => loadedAudioPath === props.row?.path && regionBounds() !== null,
+      getSelection: () => {
+        const current = regionBounds(), path = props.row?.path
+        return current && path ? { path, region: current } : null
+      },
       reload: () => {
-        setSpectralOverview(undefined); setSpectralDetail(undefined)
+        setSpectralOverview(undefined)
         setSpectralRevision(value => value + 1)
         const row = props.row
         const position = player.currentTime
@@ -917,7 +878,6 @@ export default function WaveformPreview(props: {
 
   onCleanup(() => {
     currentToken++
-    detailToken++
     finishHeightResize()
     player?.pause()
     player.dispose()
@@ -996,6 +956,7 @@ export default function WaveformPreview(props: {
           class="relative flex-1 min-w-0 cursor-crosshair overflow-hidden px-2 py-1.5"
           ref={canvasWrap}
           onMouseDown={onPointerDown}
+          onContextMenu={openWaveformMenu}
         >
           <canvas
             id="waveform-canvas"
@@ -1032,6 +993,10 @@ export default function WaveformPreview(props: {
         </div>
       </div>
 
+      <ContextMenu id="waveform-context-menu" isOpen={waveformMenu() !== null}
+        x={waveformMenu()?.x ?? 0} y={waveformMenu()?.y ?? 0} items={waveformMenuItems()}
+        onClose={() => setWaveformMenu(null)} />
+
       {/* Playback / Export Sub-Toolbar */}
       <div
         id="waveform-footer-toolbar"
@@ -1066,30 +1031,6 @@ export default function WaveformPreview(props: {
             aria-label="Waveform controls"
             onKeyDown={(event) => event.stopPropagation()}
           >
-            <Button
-              size="xs"
-              aria-label="Zoom out waveform"
-              disabled={zoom() <= 1}
-              onClick={() => changeZoom(zoom() / 2)}
-            >
-              −
-            </Button>
-            <Button
-              size="xs"
-              aria-label="Zoom in waveform"
-              disabled={!waveform()?.channels[0]?.length || zoom() >= 16}
-              onClick={() => changeZoom(zoom() * 2)}
-            >
-              +
-            </Button>
-            <Button
-              size="xs"
-              aria-label="Show full waveform"
-              disabled={zoom() <= 1}
-              onClick={() => changeZoom(1)}
-            >
-              {zoom() === 1 ? 'Full' : `${zoom()}× · Reset`}
-            </Button>
             <IconButton
               id="waveform-ear-protection-btn"
               size="xs"
@@ -1147,16 +1088,21 @@ export default function WaveformPreview(props: {
             <div
               id="waveform-varispeed-control"
               class="flex items-center gap-2 h-7 min-w-[14.75rem]"
-              title="Varispeed −99% to +200% (0.01× to 3× normal speed). Option + click resets to 0%. Applies to playback and prepared media."
+              title={`${props.preservePitch ? 'Time Compress/Expand: pitch preserved' : 'Varispeed: pitch follows speed'}. −99% to +200% (0.01× to 3× normal speed). Option + click resets to 0%. Applies to playback and prepared media.`}
             >
-              <label for="waveform-varispeed-slider" aria-label="Varispeed"
-                class="flex items-center justify-center w-5 shrink-0 text-[var(--text-muted)]">
-                <Gauge size={20} stroke-width={1.8} aria-hidden="true" />
-              </label>
+              <IconButton id="waveform-speed-mode" size="xs" style={{ color: 'var(--text-muted)' }}
+                aria-label={props.preservePitch ? 'Time Compress/Expand' : 'Varispeed'}
+                aria-pressed={props.preservePitch}
+                tooltip={props.preservePitch ? 'Time Compress/Expand: pitch preserved. Click for Varispeed.' : 'Varispeed: pitch follows speed. Click for Time Compress/Expand.'}
+                onClick={props.onTogglePreservePitch}>
+                <Show when={props.preservePitch} fallback={<Gauge size={20} stroke-width={1.8} class="block shrink-0" aria-hidden="true" />}>
+                  <UnfoldHorizontal size={20} stroke-width={1.8} class="block shrink-0" aria-hidden="true" />
+                </Show>
+              </IconButton>
               <input
                 id="waveform-varispeed-slider"
                 type="range"
-                aria-label="Varispeed"
+                aria-label={props.preservePitch ? 'Time Compress/Expand speed' : 'Varispeed'}
                 aria-valuetext={varispeedLabel(props.varispeed)}
                 min={Math.round((MIN_VARISPEED - 1) * 100)}
                 max={Math.round((MAX_VARISPEED - 1) * 100)}
@@ -1182,19 +1128,21 @@ export default function WaveformPreview(props: {
                 {varispeedLabel(props.varispeed)}
               </span>
             </div>
-            <Show when={zoom() > 1}>
-              <input
-                class="w-36 shrink-0 accent-[var(--accent-color)]"
-                type="range"
-                aria-label="Scroll waveform"
-                min={0}
-                max={maxViewStart()}
-                step="any"
-                value={visibleStart()}
-                onInput={(e) => setViewStart(Number(e.currentTarget.value))}
-              />
-            </Show>
           </div>
+        </Show>
+
+        <Show when={region()}>
+          {(selected) => (
+            <span
+              id="waveform-selection-duration"
+              aria-label="Selection duration"
+              title="Selection duration (mm:ss:ms, source time)"
+              class="inline-flex items-center gap-1.5 text-sm font-mono tabular-nums shrink-0"
+            >
+              <span class="text-[var(--text-muted)]">Duration</span>
+              {formatRegionTime(selected().end - selected().start)}
+            </span>
+          )}
         </Show>
 
         {region() && (

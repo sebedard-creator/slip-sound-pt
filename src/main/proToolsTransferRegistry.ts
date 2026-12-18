@@ -13,6 +13,9 @@ export type TransferMetadata = {
   mediaKey: string
   renderedIdentities: { bytes: number; sha256: string }[]
   varispeed: number
+  preservePitch?: boolean
+  verb?: import('../shared/verb').Verb
+  phat?: boolean
   sumToMono: boolean
   clipGainDb?: number
   padLfe?: boolean

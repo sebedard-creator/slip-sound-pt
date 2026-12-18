@@ -21,6 +21,11 @@ it('preserves the distinct full-media and trimmed-media rounding conventions', (
   expect(syncPointOutputOffset(other, 48000, 1, 100, 48000, 2, false)).toBe(1)
 })
 
+it('maps TCE offsets with the exact ratio rather than asetrate integer rounding', () => {
+  const point = { sample: 441000, sampleRate: 44100 }
+  expect(syncPointOutputOffset(point, 44100, 0, 882000, 48000, 1.333, true, true)).toBe(Math.round(480000 / 1.333))
+})
+
 it.each([-1, .5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])('rejects invalid source sample %s', sample => {
   expect(() => validateSyncPoint({ sample, sampleRate: 48000 })).toThrow('Invalid saved Sync Point')
 })

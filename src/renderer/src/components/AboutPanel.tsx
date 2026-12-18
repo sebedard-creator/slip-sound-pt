@@ -16,6 +16,8 @@ const technologies = [
   { name: 'Node.js', url: 'https://nodejs.org/', use: 'Local application runtime' },
   { name: 'SQLite', url: 'https://sqlite.org/', use: 'Library catalogs and indexed search' },
   { name: 'FFmpeg', url: 'https://ffmpeg.org/', use: 'Audio decoding, conversion and processing' },
+  { name: 'Signalsmith Stretch', url: 'https://github.com/Signalsmith-Audio/signalsmith-stretch',
+    use: 'Pitch-preserving Time Compress/Expand, by Geraint Luff / Signalsmith Audio; WASM bindings by Oleh Khomyk' },
   {
     name: 'Avid Pro Tools scripting',
     url: 'https://developer.avid.com/scripting/',
@@ -141,7 +143,14 @@ export default function AboutPanel(): JSX.Element {
         </p>
         <p>
           Original authors retain their credits. Third-party components and model files retain their
-          respective licenses and notices, including the bundled Similarity Engine notice.
+          respective licenses and notices, including the bundled Similarity Engine and Signalsmith notices.
+        </p>
+        <p>
+          VERB uses stereo impulses. SMALL adapted from Nox_Sound (CC0, Freesound). MED models a corridor.
+          LONG is adapted from R1 Nuclear Reactor Hall by Dr Damian T. Murphy, AudioLab, University of York,
+          OpenAIR (https://webfiles.york.ac.uk/OPENAIR/IRs/r1-nuclear-reactor-hall/),
+          CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Edits include filtering, trimming,
+          fades, level adjustment and additional reflections.
         </p>
         <p>
           Internet sounds retain their own creator credits and licenses, shown with each result.

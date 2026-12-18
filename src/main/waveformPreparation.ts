@@ -17,7 +17,7 @@ export class WaveformPreparation {
   constructor(private catalog: OpenCatalog, private notify: (status: WaveformPreparationStatus) => void) {
     const db = catalog.db
     db.exec('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
-    const source = JSON.stringify([catalog.source.folder, catalog.source.identity])
+    const source = JSON.stringify([catalog.source.folder, catalog.source.cacheIdentity ?? catalog.source.identity])
     const previous = db.prepare('SELECT value FROM settings WHERE key=?').get('waveform-source')?.value
     // A relocated library needs a new pass because waveform cache keys include the source paths.
     if (previous !== source) {

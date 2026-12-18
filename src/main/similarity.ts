@@ -4,6 +4,7 @@ import { prepareSimilarityModel, similarityModelReady, similarityModelBytes } fr
 import { clapTextQuery } from '../shared/clapText'
 import { similarityIndexPath } from './similarityCache'
 import { similarityPageRequest } from './similarityResults'
+import { similarityRegionRequest, type SimilarityRegionRequest } from '../shared/similarity'
 import type { OpenCatalog } from './catalogs'
 import type { SimilaritySearch, SimilarityStatus, SimilarityReferenceStatus, SimilarityPageRequest, SimilarityResultPage } from '../shared/similarity'
 
@@ -51,7 +52,7 @@ export class SimilarityLab {
     try { worker.send(message, error => { if (error) this.fail(worker, error) }) }
     catch (error) { this.fail(worker, error instanceof Error ? error : new Error(String(error))) }
   }
-  private request<T>(kind: string, request?: number | string | SimilarityPageRequest): Promise<T> {
+  private request<T>(kind: string, request?: number | string | SimilarityPageRequest | SimilarityRegionRequest): Promise<T> {
     if (this.closed) return Promise.reject(new Error('The local library changed.'))
     if (!this.worker) {
       const config = {
@@ -104,7 +105,7 @@ export class SimilarityLab {
     ])
     this.loading('Waiting for the local similarity engine…')
     const status = await this.request<SimilarityStatus>('status')
-    if (!this.busy || this.kind === 'scan' || this.kind === 'search' || this.kind === 'search-text') {
+    if (!this.busy || this.kind === 'scan' || this.kind?.startsWith('search')) {
       this.update({ ...status, modelReady, textModelReady })
     } else this.update({ libraryTotal: status.libraryTotal, indexed: status.indexed, scan: status.scan, modelReady, textModelReady })
     return this.state
@@ -144,14 +145,14 @@ export class SimilarityLab {
     }
     finally { this.download = undefined }
   }
-  private async run<T>(kind: string, request?: number | string): Promise<T> {
+  private async run<T>(kind: string, request?: number | string | SimilarityRegionRequest): Promise<T> {
     if (this.closed) throw new Error('The local library changed.')
     if (this.busy) throw new Error('Stop the current similarity operation first.')
     this.busy = true
     this.kind = kind
     const version = this.version
     try {
-      if (kind === 'scan') await this.verify()
+      if (kind === 'scan' || kind === 'search-region') await this.verify()
       else if (kind === 'search-text') await this.verify('text')
       if (version !== this.version) throw new Error('Similarity operation stopped.')
       return await this.request<T>(kind, request)
@@ -182,12 +183,15 @@ export class SimilarityLab {
   searchText(text: unknown): Promise<SimilaritySearch> {
     return this.query('search-text', clapTextQuery(text))
   }
+  async searchRegion(value: unknown): Promise<SimilaritySearch> {
+    return this.query('search-region', similarityRegionRequest(value))
+  }
   page(value: unknown): Promise<SimilarityResultPage> {
     return this.request('text-page', similarityPageRequest(value))
   }
-  private async query(kind: 'search' | 'search-text', request: number | string): Promise<SimilaritySearch> {
+  private async query(kind: 'search' | 'search-text' | 'search-region', request: number | string | SimilarityRegionRequest): Promise<SimilaritySearch> {
     const query = ++this.queryVersion, previous = this.searching
-    if (previous) { if (this.kind === 'search' || this.kind === 'search-text') this.interrupt(); await previous.catch(() => {}) }
+    if (previous) { if (this.kind?.startsWith('search')) this.interrupt(); await previous.catch(() => {}) }
     if (query !== this.queryVersion || this.closed) throw new Error('Similarity search canceled.')
     if (kind === 'search') {
       const reference = await this.referenceStatus(request as number)
@@ -219,7 +223,7 @@ export class SimilarityLab {
   cancelSearch(): void {
     this.queryVersion++
     this.post({ kind: 'clear-text-results' })
-    if (this.kind === 'search' || this.kind === 'search-text') this.interrupt()
+    if (this.kind?.startsWith('search')) this.interrupt()
   }
   stop(): void {
     if (!this.busy && !this.searching) return

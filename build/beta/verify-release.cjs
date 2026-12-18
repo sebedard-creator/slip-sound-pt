@@ -12,7 +12,7 @@ const { version: expected, productName } = require('../../package.json');
 const personalNames = new Set(['prefs.json', 'processing-presets.json', 'mcp-connection.json', '.env', '.npmrc']);
 const personalFolders = new Set(['profile', 'profiles', 'catalogs', 'cache', 'audio files', 'drag exports']);
 const personalExtensions = /\.(?:sqlite(?:-wal|-shm)?|db(?:-wal|-shm)?|wav|bwf|aiff?|flac|mp3|m4a|ogg|ptx|ptf|log|pem|key|p12|pfx)$/i;
-const applicationResources = new Set(['resources/icon.png', 'resources/similarity-NOTICE.txt']);
+const applicationResources = new Set(['resources/icon.png', 'resources/similarity-NOTICE.txt', 'resources/time-stretch-NOTICE.txt']);
 
 function checkPersonalPath(name) {
   const parts = name.replaceAll('\\', '/').toLowerCase().split('/');
